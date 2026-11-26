@@ -186,6 +186,8 @@ class LverageCliTests(unittest.TestCase):
             metadata["settings"]["blast_description_excluded_terms"],
             ["configured description term"],
         )
+        self.assertEqual(metadata["settings"]["blast_top_n"], 20)
+        self.assertEqual(metadata["settings"]["blast_top_n_scope"], "per-species")
         with (destination / "results.csv").open() as f:
             lines = list(csv.reader(f, delimiter=","))
         self.assertEqual(lines[0], RESULT_HEADERS)
