@@ -14,6 +14,7 @@ import shutil
 import sys
 
 
+CACHE_ENV_VAR = "LVERAGE_CACHE_DIR"
 DNA_ALPHABET = frozenset("ACGTRYSWKMBDHVN")
 FASTA_SUFFIXES = frozenset({".fa", ".fasta", ".fna"})
 RESULT_HEADERS = [
@@ -101,17 +102,26 @@ def build_parser():
             "unavailable or not reached. --stop-after alignment "
             "is an intentional pre-JASPAR stop. Exit 0 means completed or intentionally "
             "stopped (including biological no-hits), 2 is preflight failure, and 1 "
-            "means one or more execution failures with partial evidence preserved."
+            "means one or more execution failures with partial evidence preserved. "
+            "Without --blast-db, one BLAST database per species in --species-map is "
+            "built from its NCBI RefSeq reference proteome and cached before any gene "
+            "runs; run 'lverage build-blast-db --help' to fill the cache in advance "
+            "(for example on a login node with internet access)."
         ),
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument("--input-dir", required=True, metavar="DIR", help="directory of per-gene nucleotide FASTA files")
-    parser.add_argument("--blast-db", required=True, metavar="PREFIX", help="local protein BLAST database prefix")
+    blast_source = parser.add_mutually_exclusive_group()
+    blast_source.add_argument("--blast-db", metavar="PREFIX", help="combined local protein BLAST database prefix (species read from the last bracketed field of each description); omit to use cached per-species databases")
+    blast_source.add_argument("--blast-db-cache", metavar="DIR", help=f"per-species BLAST database cache; when omitted: ${CACHE_ENV_VAR}, else $XDG_CACHE_HOME/lverage, else the platform cache directory")
+    parser.add_argument("--refresh-blast-db", action="store_true", help="rebuild the cached per-species BLAST databases even if valid ones exist")
     parser.add_argument("--species-map", required=True, metavar="JSON", help="JSON mapping species names to NCBI tax IDs")
     parser.add_argument("--pfam-db", required=True, metavar="DIR", help="local PfamScan database directory")
     parser.add_argument("--output-dir", required=True, metavar="DIR", help="new directory for results.csv, orfs.fasta, and metadata.json")
     parser.add_argument("--blastp", default="blastp", metavar="EXE", help="blastp executable name or path")
     parser.add_argument("--blastdbcmd", default="blastdbcmd", metavar="EXE", help="blastdbcmd executable name or path")
+    parser.add_argument("--makeblastdb", default="makeblastdb", metavar="EXE", help="makeblastdb executable, used to build per-species databases")
+    parser.add_argument("--datasets", default="datasets", metavar="EXE", help="NCBI datasets executable, used to download per-species proteomes")
     parser.add_argument("--pfamscan", default="pfam_scan.pl", metavar="EXE", help="pfam_scan.pl executable name or path")
     parser.add_argument("--identity-threshold", type=_identity_ratio, default=0.7, metavar="RATIO", help="minimum domain identity ratio")
     parser.add_argument("--valid-pfam", action="append", default=None, metavar="ACCESSION", help="accepted Pfam accession; repeatable")
@@ -206,12 +216,19 @@ def _validate_inputs(args):
     if not pfam_dir.is_dir():
         raise InputValidationError(f"PfamScan database directory does not exist: {pfam_dir}")
     _require_external_path(pfam_dir, "PfamScan database")
-    if not args.blast_db.strip():
-        raise InputValidationError("--blast-db must be a nonempty database prefix")
-    _require_external_path(args.blast_db, "protein BLAST database")
+    if args.blast_db is not None:
+        if not args.blast_db.strip():
+            raise InputValidationError(f"--blast-db must be a nonempty database prefix, got {args.blast_db!r}")
+        if args.refresh_blast_db:
+            raise InputValidationError(
+                "--refresh-blast-db applies to cached per-species databases and cannot be used with --blast-db"
+            )
+        _require_external_path(args.blast_db, "protein BLAST database")
+    else:
+        _check_per_species_map(species_map)
     if any(not executable.strip() for executable in (
             args.blastp, args.blastdbcmd, args.pfamscan,
-            args.hmmscan, args.hmmalign)):
+            args.hmmscan, args.hmmalign, args.makeblastdb, args.datasets)):
         raise InputValidationError("executable paths must not be empty")
     if args.valid_pfam is not None and any(not value.strip() for value in args.valid_pfam):
         raise InputValidationError("--valid-pfam values must not be empty")
@@ -224,14 +241,82 @@ def _validate_inputs(args):
     return inputs, species_map, species_path
 
 
-def _build_pipeline(args, species_map):
+def _check_per_species_map(species_map):
+    names_by_tax_id = {}
+    for name, tax_id in species_map.items():
+        names_by_tax_id.setdefault(tax_id, []).append(name)
+    shared = {tax_id: names for tax_id, names in names_by_tax_id.items() if len(names) > 1}
+    if shared:
+        detail = "; ".join(f"{tax_id}: {', '.join(names)}" for tax_id, names in sorted(shared.items()))
+        raise InputValidationError(
+            "per-species BLAST databases need one species name per tax ID; "
+            f"the species mapping repeats tax IDs ({detail})"
+        )
+
+
+def _prepare_blast_databases(args, species_map, species_path, progress=None, advise=True):
+    """Resolve the BLAST database layout before any output is written.
+
+    Combined mode (``--blast-db``) needs nothing here. Per-species mode finds
+    or builds one cached database per tax ID. A one-line notice is printed to
+    stderr before any NCBI download starts; if any database cannot be built
+    the run stops at preflight, naming the tax IDs and how to build them.
+    """
+    if args.blast_db is not None:
+        return {"mode": "combined", "cache_dir": None, "databases": {}}
+    from . import blast_db
+    try:
+        cache_dir = blast_db.resolve_cache_dir(args.blast_db_cache)
+    except blast_db.BlastDatabaseError as error:
+        raise InputValidationError(str(error)) from error
+    _require_external_path(cache_dir, "BLAST database cache")
+    tax_ids = list(dict.fromkeys(species_map.values()))
+    pending = blast_db.pending_tax_ids(tax_ids, cache_dir, refresh=args.refresh_blast_db)
+    if pending:
+        print(
+            f"lverage: downloading NCBI RefSeq reference proteomes for {len(pending)} species "
+            f"(tax IDs {', '.join(str(tax_id) for tax_id in pending)}) and building BLAST "
+            f"databases in {cache_dir}; this needs internet access and runs once per species",
+            file=sys.stderr,
+        )
+    databases, failures = blast_db.ensure_species_databases(
+        tax_ids, cache_dir, refresh=args.refresh_blast_db,
+        datasets=args.datasets, makeblastdb=args.makeblastdb,
+        blastdbcmd=args.blastdbcmd, progress=progress,
+    )
+    if failures:
+        reasons = "; ".join(f"{tax_id}: {error}" for tax_id, error in failures.items())
+        summary = (
+            "per-species BLAST databases are missing and could not be built for tax ID(s) "
+            f"{', '.join(str(tax_id) for tax_id in failures)} ({reasons})."
+        )
+        if not advise:
+            raise InputValidationError(summary)
+        raise InputValidationError(
+            f"{summary} "
+            "Build them in advance on a machine with internet access, BLAST+ and the NCBI "
+            f"datasets CLI: lverage build-blast-db --species-map {species_path} "
+            f"--blast-db-cache {cache_dir} ; then run with the same --blast-db-cache "
+            f"(or {CACHE_ENV_VAR})."
+        )
+    return {"mode": "per-species", "cache_dir": str(cache_dir), "databases": databases}
+
+
+def _build_pipeline(args, species_map, blast_databases=None):
     from .blast import LocalBlastSearcher
     from .jaspar import Jaspar2026MotifDB
     from .orf_searcher import OrffinderOrfSearcher
     from .pfam import LocalPfamScanner
     from .pipeline import Lverage
+    if blast_databases and blast_databases.get("mode") == "per-species":
+        source = {"species_databases": {
+            tax_id: database.prefix
+            for tax_id, database in blast_databases["databases"].items()
+        }}
+    else:
+        source = {"database_path": args.blast_db}
     ortholog_searcher = LocalBlastSearcher(
-        database_path=args.blast_db, species_map=species_map,
+        **source, species_map=species_map,
         blastp_path=args.blastp, blastdbcmd_path=args.blastdbcmd,
     )
     motif_database = Jaspar2026MotifDB(
@@ -643,7 +728,28 @@ class _Bundle:
         os.replace(temporary, self.path / "metadata.json")
 
 
-def _metadata(args, inputs, species_path):
+def _blast_database_references(args, species_map, blast_databases):
+    species_by_tax_id = {tax_id: name for name, tax_id in species_map.items()}
+    return {
+        "mode": blast_databases["mode"],
+        "combined_database_prefix": args.blast_db,
+        "cache_directory": blast_databases["cache_dir"],
+        "refresh_requested": bool(args.refresh_blast_db),
+        "species_databases": [
+            {
+                "tax_id": tax_id,
+                "species_name": species_by_tax_id.get(tax_id),
+                "database_prefix": database.prefix,
+                "built_this_run": database.built,
+                "manifest": database.manifest,
+            }
+            for tax_id, database in blast_databases["databases"].items()
+        ],
+    }
+
+
+def _metadata(args, inputs, species_path, species_map=None, blast_databases=None):
+    blast_databases = blast_databases or {"mode": "combined", "cache_dir": None, "databases": {}}
     try:
         package_version = importlib.metadata.version("lverage")
     except importlib.metadata.PackageNotFoundError:
@@ -659,6 +765,8 @@ def _metadata(args, inputs, species_path):
             "lverage": {"version": package_version},
             "blastp": {"configured_executable": args.blastp, "resolved_executable": shutil.which(args.blastp), "version": "unknown"},
             "blastdbcmd": {"configured_executable": args.blastdbcmd, "resolved_executable": shutil.which(args.blastdbcmd), "version": "unknown"},
+            "makeblastdb": {"configured_executable": args.makeblastdb, "resolved_executable": shutil.which(args.makeblastdb)},
+            "datasets": {"configured_executable": args.datasets, "resolved_executable": shutil.which(args.datasets)},
             "pfamscan": {"configured_executable": args.pfamscan, "resolved_executable": shutil.which(args.pfamscan), "version": "unknown"},
             "orffinder": {"version": _distribution_version("orffinder")},
             "biopython": {"version": _distribution_version("biopython")},
@@ -693,12 +801,15 @@ def _metadata(args, inputs, species_path):
             "jaspar_inference_blast_evalue_threshold": args.jaspar_evalue,
             "stop_after": args.stop_after or "full-pipeline",
             "orf_minimum_length_nt": 75, "blast_evalue": 1e-6, "blast_top_n": 20, "blast_top_n_scope": "per-species", "blast_seg": "default",
+            "blast_dbsize": None,
             "blast_description_excluded_terms": None,
         },
         "references": {
             "input_files": [{"gene": item["gene"], "path": item["path"], "sha256": item["sha256"]} for item in inputs],
             "species_map": {"path": str(species_path), "sha256": _sha256(species_path)},
-            "blast_database_prefix": args.blast_db, "pfam_database_directory": args.pfam_db,
+            "blast_database_prefix": args.blast_db,
+            "blast_databases": _blast_database_references(args, species_map or {}, blast_databases),
+            "pfam_database_directory": args.pfam_db,
         },
         "sequence_id_convention": "orf_<full lowercase SHA-256 of ASCII protein sequence>; identical sequences share one FASTA record; table rows retain per-gene associations",
         "limitations": ["Evidence is flushed as pipeline events complete; this is not checkpoint/resume or arbitrary-crash recovery."],
@@ -724,11 +835,75 @@ def _stage_completion_events(final_status, last_stage):
     return events
 
 
+def build_blast_db_parser():
+    """Build the parser for ``lverage build-blast-db``."""
+    parser = argparse.ArgumentParser(
+        prog="lverage build-blast-db",
+        description=(
+            "Download, build and cache one BLAST protein database per species in "
+            "--species-map, without running any genes. Use it on a machine with "
+            "internet access (for example a login node) before running lverage on "
+            "compute nodes that may be offline; point both at the same cache."
+        ),
+        epilog=(
+            "Exit 0 means every database is cached and usable; 2 means one or more "
+            "could not be built. Cached databases never expire; use "
+            "--refresh-blast-db to rebuild them."
+        ),
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
+    parser.add_argument("--species-map", required=True, metavar="JSON", help="JSON mapping species names to NCBI tax IDs")
+    parser.add_argument("--blast-db-cache", metavar="DIR", help=f"per-species BLAST database cache; when omitted: ${CACHE_ENV_VAR}, else $XDG_CACHE_HOME/lverage, else the platform cache directory")
+    parser.add_argument("--refresh-blast-db", action="store_true", help="rebuild databases even if valid cached ones exist")
+    parser.add_argument("--datasets", default="datasets", metavar="EXE", help="NCBI datasets executable name or path")
+    parser.add_argument("--makeblastdb", default="makeblastdb", metavar="EXE", help="makeblastdb executable name or path")
+    parser.add_argument("--blastdbcmd", default="blastdbcmd", metavar="EXE", help="blastdbcmd executable name or path")
+    return parser
+
+
+def build_blast_db_main(argv):
+    """Fill the per-species BLAST database cache; return the exit status."""
+    args = build_blast_db_parser().parse_args(argv)
+    args.blast_db = None
+    species_path = Path(args.species_map)
+    try:
+        species_map = _read_species_map(species_path)
+        _check_per_species_map(species_map)
+        if any(not value.strip() for value in (args.datasets, args.makeblastdb, args.blastdbcmd)):
+            raise InputValidationError("executable paths must not be empty")
+        prepared = _prepare_blast_databases(
+            args, species_map, species_path,
+            progress=lambda message: print(f"lverage: {message}", file=sys.stderr),
+            advise=False,
+        )
+    except (InputValidationError, OSError, ValueError) as error:
+        print(f"lverage: {_redact_error(error)}", file=sys.stderr)
+        return 2
+    print(f"BLAST database cache: {prepared['cache_dir']}")
+    species_by_tax_id = {tax_id: name for name, tax_id in species_map.items()}
+    for tax_id, database in prepared["databases"].items():
+        manifest = database.manifest
+        print("\t".join([
+            str(tax_id), species_by_tax_id[tax_id],
+            "built" if database.built else "cached",
+            manifest["assembly_accession"], f"{manifest['protein_count']} proteins",
+            database.prefix,
+        ]))
+    return 0
+
+
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv and argv[0] == "build-blast-db":
+        return build_blast_db_main(argv[1:])
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
         inputs, species_map, species_path = _validate_inputs(args)
+        blast_databases = _prepare_blast_databases(
+            args, species_map, species_path,
+            progress=lambda message: print(f"lverage: {message}", file=sys.stderr),
+        )
     except (InputValidationError, OSError, ValueError) as error:
         print(f"lverage: invalid input/configuration: {_redact_error(error)}", file=sys.stderr)
         return 2
@@ -740,11 +915,11 @@ def main(argv=None):
         print(f"lverage: could not create output directory: {_redact_error(error)}", file=sys.stderr)
         return 2
 
-    metadata = _metadata(args, inputs, species_path)
+    metadata = _metadata(args, inputs, species_path, species_map, blast_databases)
     bundle = _Bundle(output_dir, metadata)
     failures = 0
     try:
-        pipeline = _build_pipeline(args, species_map)
+        pipeline = _build_pipeline(args, species_map, blast_databases)
         jaspar_database = pipeline.motif_database_list[0]
         metadata_factory = getattr(jaspar_database, "configuration_metadata", None)
         metadata["tools"]["jaspar"] = (
@@ -768,6 +943,8 @@ def main(argv=None):
         print(f"lverage: pipeline initialization failed: {safe_error}", file=sys.stderr)
         return 1
 
+    dbsize = getattr(pipeline.ortholog_searcher, "dbsize", None)
+    metadata["settings"]["blast_dbsize"] = dbsize if isinstance(dbsize, int) and not isinstance(dbsize, bool) else None
     excluded_terms = getattr(pipeline.ortholog_searcher, "excluded_terms", None)
     metadata["settings"]["blast_description_excluded_terms"] = (
         list(excluded_terms) if excluded_terms is not None else None

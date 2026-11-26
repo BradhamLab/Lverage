@@ -11,6 +11,7 @@ below. The V2 command-line interface is documented in the user guide.
    domain_scanner
    alignment
    blast
+   blast_db
    jaspar
    motif_database
    orf_searcher

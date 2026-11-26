@@ -72,12 +72,64 @@ def _copy_excluded_terms(excluded_terms : Sequence[str] | None) -> list[str]:
     return list(terms)
 
 
-def _parse_blast_alignments(blast_xml, query_length, species_lookup, excluded_terms):
+_INFO_PATTERN = re.compile(r"([\d,]+)\s+sequences;\s+([\d,]+)\s+total\s+residues")
+
+
+def _parse_total_residues(info_text):
+    """Return the total residue count from ``blastdbcmd -info`` output, or None."""
+    match = _INFO_PATTERN.search(info_text or "")
+    if match is None:
+        return None
+    return int(match.group(2).replace(",", ""))
+
+
+def _copy_species_databases(species_databases, species_map):
+    """Validate a tax ID -> database prefix mapping against the species map."""
+    if not isinstance(species_databases, Mapping) or not species_databases:
+        raise ValueError(
+            f"species_databases must be a nonempty mapping, got {species_databases!r}"
+        )
+    names_by_tax_id = {}
+    for name, tax_id in species_map.items():
+        names_by_tax_id.setdefault(tax_id, []).append(name)
+    copied = {}
+    for tax_id, prefix in species_databases.items():
+        if isinstance(tax_id, bool) or not isinstance(tax_id, int) or tax_id <= 0:
+            raise ValueError(
+                f"species_databases keys must be positive integer tax IDs, got {tax_id!r}"
+            )
+        if not isinstance(prefix, str) or not prefix.strip():
+            raise ValueError(
+                f"species_databases prefix for tax ID {tax_id} must be a nonempty string, got {prefix!r}"
+            )
+        names = names_by_tax_id.get(tax_id)
+        if not names:
+            raise ValueError(f"species_databases tax ID {tax_id!r} is not in species_map")
+        if len(names) > 1:
+            raise ValueError(
+                f"species_map gives tax ID {tax_id!r} more than one name ({', '.join(names)}); "
+                "per-species databases need one name per tax ID"
+            )
+        copied[tax_id] = prefix
+    missing = sorted(set(names_by_tax_id) - set(copied))
+    if missing:
+        raise ValueError(
+            "species_databases has no database for species_map tax IDs: "
+            + ", ".join(str(tax_id) for tax_id in missing)
+        )
+    return copied
+
+
+def _parse_blast_alignments(blast_xml, query_length, species_lookup, excluded_terms,
+                            fixed_species=None):
     """Parse one blastp XML result into filtered hit dictionaries.
 
     Returns ``(raw_alignment_count, hits)``. Hits whose description contains
     an excluded term, or whose species cannot be resolved, are dropped here,
     before the per-species top-N cut, so they never use up a species' quota.
+    ``fixed_species`` is a ``(name, tax_id)`` pair for a per-species database;
+    when given, every hit belongs to that species and header brackets are not
+    read.
     """
     blast_records = list(NCBIXML.parse(StringIO(blast_xml)))
     if len(blast_records) != 1:
@@ -92,17 +144,20 @@ def _parse_blast_alignments(blast_xml, query_length, species_lookup, excluded_te
                 LOGGER.warning("Skipping excluded BLAST hit: %s", description)
                 continue
 
-            # RefSeq puts the organism in the last bracketed field; protein
-            # names may contain their own brackets, e.g.
-            # "superoxide dismutase [Cu-Zn] [Homo sapiens]".
-            bracketed_fields = re.findall(r"\[([^\]]+)\]", description)
-            if not bracketed_fields:
-                LOGGER.warning("Skipping BLAST hit without a bracketed species: %s", description)
-                continue
-            species = species_lookup.get(bracketed_fields[-1].strip().casefold())
-            if species is None:
-                LOGGER.warning("Skipping BLAST hit with an unresolved species: %s", description)
-                continue
+            if fixed_species is not None:
+                species = fixed_species
+            else:
+                # RefSeq puts the organism in the last bracketed field; protein
+                # names may contain their own brackets, e.g.
+                # "superoxide dismutase [Cu-Zn] [Homo sapiens]".
+                bracketed_fields = re.findall(r"\[([^\]]+)\]", description)
+                if not bracketed_fields:
+                    LOGGER.warning("Skipping BLAST hit without a bracketed species: %s", description)
+                    continue
+                species = species_lookup.get(bracketed_fields[-1].strip().casefold())
+                if species is None:
+                    LOGGER.warning("Skipping BLAST hit with an unresolved species: %s", description)
+                    continue
 
             best_hsp = min(alignment.hsps, key=lambda hsp: hsp.expect)
             hits.append({
@@ -181,12 +236,27 @@ def _safe_retrieval_reason(error):
 
 class LocalBlastSearcher(OrthologSearcherTemplate):
     """
-    Search a local BLAST protein database for orthologs.
+    Search local BLAST protein databases for orthologs.
+
+    Two database layouts are supported, and exactly one must be given:
+
+    * a single combined database (``database_path``), whose hit descriptions
+      carry the species in their last bracketed field; or
+    * one database per species (``species_databases``, NCBI tax ID mapped to
+      a database prefix), searched one at a time. Each hit's species comes
+      from the database it was found in, not from its description, and its
+      complete sequence is retrieved from that same database.
+
+    In per-species mode blastp is given ``-dbsize`` equal to the total residue
+    count of all the species databases, so E-values (and
+    ``evalue_threshold``) mean what they would against one combined database
+    of the same species.
 
     Parameters
     ----------
-    database_path : str
-        BLAST protein database prefix
+    database_path : str, optional
+        Combined BLAST protein database prefix. Mutually exclusive with
+        ``species_databases``.
     species_map : mapping
         Scientific species names mapped to positive NCBI taxonomic identifiers
     blastp_path : str, optional
@@ -200,36 +270,50 @@ class LocalBlastSearcher(OrthologSearcherTemplate):
         filtered by description and species first, then ranked within each
         species by E-value, bit score (higher first) and accession, so one
         species with many strong hits cannot crowd out the others.
-    max_target_seqs : int, optional
-        Number of target sequences BLAST reports before the per-species filter
-        is applied. Defaults to the larger of ``top_n`` times the number of
-        species and ``DEFAULT_MAX_TARGET_SEQS``. A species whose best hits all
-        rank below this depth contributes nothing, so raise it for databases
-        where one species dominates the results.
     excluded_terms : sequence, optional
         Case-insensitive description terms to exclude; an empty sequence disables filtering
+    max_target_seqs : int, optional
+        Number of target sequences each blastp run reports before the
+        per-species filter is applied. With a combined database it defaults to
+        the larger of ``top_n`` times the number of species and
+        ``DEFAULT_MAX_TARGET_SEQS``; with per-species databases (one run per
+        species) to the larger of ``top_n`` and ``DEFAULT_MAX_TARGET_SEQS``.
+        An explicit value applies to every run.
+    species_databases : mapping, optional
+        NCBI tax IDs mapped to per-species BLAST database prefixes. Every tax
+        ID in ``species_map`` needs exactly one database and one species name.
+        Mutually exclusive with ``database_path``.
 
     Notes
     -----
     With a single combined database, BLAST's own ``-max_target_seqs`` limit is
     applied across all species before Lverage sees the result, so a species
-    whose hits all rank below that depth can still be cut off. Only
-    per-species databases make the per-species limit exact.
+    whose hits all rank below that depth can still be cut off. Per-species
+    databases avoid this: each species is searched on its own, so the
+    per-species ``top_n`` cut is exact.
     """
 
     supports_evidence_collector = True
 
     def __init__(self,
-                 database_path,
-                 species_map,
+                 database_path=None,
+                 species_map=None,
                  blastp_path="blastp",
                  blastdbcmd_path="blastdbcmd",
                  evalue_threshold=1e-6,
                  top_n=20,
                  excluded_terms=None,
-                 max_target_seqs=None):
-        if not isinstance(database_path, str) or not database_path.strip():
-            raise ValueError("database_path must be a nonempty string")
+                 max_target_seqs=None,
+                 *,
+                 species_databases=None):
+        if (database_path is None) == (species_databases is None):
+            raise ValueError(
+                "give exactly one of database_path or species_databases, got "
+                f"database_path={database_path!r}, species_databases={species_databases!r}"
+            )
+        if database_path is not None and (
+                not isinstance(database_path, str) or not database_path.strip()):
+            raise ValueError(f"database_path must be a nonempty string, got {database_path!r}")
         if not isinstance(evalue_threshold, (int, float)) or evalue_threshold <= 0:
             raise ValueError("evalue_threshold must be positive")
         top_n = _check_positive_int("top_n", top_n)
@@ -238,12 +322,17 @@ class LocalBlastSearcher(OrthologSearcherTemplate):
 
         self.database_path = database_path
         self.species_map = _copy_species_map(species_map)
+        self.species_databases = (
+            None if species_databases is None
+            else _copy_species_databases(species_databases, self.species_map)
+        )
         self.blastp_path = _resolve_executable(blastp_path)
         self.blastdbcmd_path = _resolve_executable(blastdbcmd_path)
         self.evalue_threshold = evalue_threshold
         self.top_n = top_n
         if max_target_seqs is None:
-            max_target_seqs = max(top_n * len(self.species_map), DEFAULT_MAX_TARGET_SEQS)
+            species_per_search = len(self.species_map) if self.species_databases is None else 1
+            max_target_seqs = max(top_n * species_per_search, DEFAULT_MAX_TARGET_SEQS)
         self.max_target_seqs = max_target_seqs
         self.excluded_terms = _copy_excluded_terms(excluded_terms)
         self.__species_lookup = {
@@ -251,12 +340,40 @@ class LocalBlastSearcher(OrthologSearcherTemplate):
             for species_name, species_tax_id in self.species_map.items()
         }
 
-        subprocess.run(
-            [self.blastdbcmd_path, "-db", self.database_path, "-info"],
-            capture_output=True,
-            check=True,
-            text=True,
+        species_by_tax_id = {tax_id: name for name, tax_id in self.species_map.items()}
+        if self.species_databases is None:
+            self._sources = [{"database_path": database_path, "species": None}]
+        else:
+            self._sources = [
+                {"database_path": prefix, "species": (species_by_tax_id[tax_id], tax_id)}
+                for tax_id, prefix in self.species_databases.items()
+            ]
+        self.database_residues = {}
+        for source in self._sources:
+            info = subprocess.run(
+                [self.blastdbcmd_path, "-db", source["database_path"], "-info"],
+                capture_output=True,
+                check=True,
+                text=True,
+            )
+            residues = _parse_total_residues(getattr(info, "stdout", ""))
+            if self.species_databases is not None and not residues:
+                raise ValueError(
+                    "could not read the total residue count of BLAST database "
+                    f"{source['database_path']!r} from blastdbcmd -info"
+                )
+            self.database_residues[source["database_path"]] = residues
+        # E-values from separate per-species searches are made comparable by
+        # giving every search the size of the union of the databases.
+        self.dbsize = (
+            None if self.species_databases is None
+            else sum(self.database_residues.values())
         )
+
+    @property
+    def mode(self):
+        """``"combined"`` or ``"per-species"``."""
+        return "combined" if self.species_databases is None else "per-species"
 
     def get_orthologs(self, sequence : str, *, evidence_collector=None) -> list[OrthologRecord]:
         """
@@ -284,27 +401,38 @@ class LocalBlastSearcher(OrthologSearcherTemplate):
         if evidence_collector is not None:
             evidence_collector.set_stage("blast")
 
-        result = subprocess.run(
-            [
+        raw_count = 0
+        filtered_hits = []
+        for source in self._sources:
+            command = [
                 self.blastp_path,
-                "-db", self.database_path,
+                "-db", source["database_path"],
                 "-query", "-",
                 "-outfmt", "5",
                 "-evalue", str(self.evalue_threshold),
                 "-max_target_seqs", str(self.max_target_seqs),
-            ],
-            input=f">query\n{sequence}\n",
-            capture_output=True,
-            check=True,
-            text=True,
-        )
+            ]
+            if self.dbsize is not None:
+                command += ["-dbsize", str(self.dbsize)]
+            result = subprocess.run(
+                command,
+                input=f">query\n{sequence}\n",
+                capture_output=True,
+                check=True,
+                text=True,
+            )
+            source_count, source_hits = _parse_blast_alignments(
+                result.stdout,
+                len(sequence),
+                self.__species_lookup,
+                self.excluded_terms,
+                fixed_species=source["species"],
+            )
+            raw_count += source_count
+            for hit in source_hits:
+                hit["database_path"] = source["database_path"]
+            filtered_hits.extend(source_hits)
         orthologs = []
-        raw_count, filtered_hits = _parse_blast_alignments(
-            result.stdout,
-            len(sequence),
-            self.__species_lookup,
-            self.excluded_terms,
-        )
         hits = _top_n_per_species(filtered_hits, self.top_n)
         if evidence_collector is not None:
             evidence_collector.emit(
@@ -313,6 +441,7 @@ class LocalBlastSearcher(OrthologSearcherTemplate):
                 hit_count=raw_count, retained_hit_count=len(hits),
                 retrieved_count=0, skipped_count=0, error="",
                 top_n_per_species=self.top_n,
+                database_mode=self.mode,
             )
 
         skipped_count = 0
@@ -352,7 +481,8 @@ class LocalBlastSearcher(OrthologSearcherTemplate):
                     if not entry:
                         continue
                     try:
-                        complete_sequence = self.__get_complete_sequence(entry)
+                        complete_sequence = self.__get_complete_sequence(
+                            entry, hit["database_path"])
                     except subprocess.CalledProcessError as error:
                         LOGGER.warning("Failed to retrieve BLAST hit: %s", entry)
                         reason = _safe_retrieval_reason(error)
@@ -448,11 +578,11 @@ class LocalBlastSearcher(OrthologSearcherTemplate):
             )
         return orthologs
 
-    def __get_complete_sequence(self, entry):
+    def __get_complete_sequence(self, entry, database_path):
         result = subprocess.run(
             [
                 self.blastdbcmd_path,
-                "-db", self.database_path,
+                "-db", database_path,
                 "-entry", entry,
                 "-outfmt", "%s",
             ],
