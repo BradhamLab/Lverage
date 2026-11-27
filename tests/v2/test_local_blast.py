@@ -18,7 +18,7 @@ def make_alignment(description="Homeobox protein [Homo sapiens]", hsps=None):
             identities=80,
             align_length=100,
             query_start=1,
-            query_end=100,
+            query_end=5,
         )]
     return SimpleNamespace(
         accession="NP_000001.1",
@@ -163,7 +163,9 @@ class LocalBlastSearcherTests(unittest.TestCase):
 
         self.assertEqual(records, [])
 
-    def test_incremental_hits_remain_when_later_hit_retrieval_raises(self):
+    def test_unexpected_retrieval_error_skips_only_that_hit(self):
+        # Issue #21: an unexpected error retrieving one hit (not a blastdbcmd
+        # exit status) is recorded against that hit and the search continues.
         searcher = self.make_searcher()
         alignments = []
         for index in range(1, 5):
@@ -171,44 +173,57 @@ class LocalBlastSearcherTests(unittest.TestCase):
             alignment.accession = f"NP_{index:06d}.1"
             alignment.hit_id = f"ref|NP_{index:06d}.1|"
             alignments.append(alignment)
-        original_error = RuntimeError("unexpected retrieval failure")
         self.mock_run.side_effect = [
             SimpleNamespace(stdout="<xml>"),
             SimpleNamespace(stdout="SEQUENCE1"),
-            SimpleNamespace(stdout="SEQUENCE2"),
+            RuntimeError("unexpected retrieval failure"),
+            RuntimeError("unexpected accession failure"),
             SimpleNamespace(stdout="SEQUENCE3"),
-            original_error,
+            SimpleNamespace(stdout="SEQUENCE4"),
         ]
         evidence = EvidenceCollector()
 
         with patch("lverage.blast.NCBIXML.parse", return_value=iter([
             SimpleNamespace(alignments=alignments)
         ])):
-            try:
-                searcher.get_orthologs("QUERY", evidence_collector=evidence)
-            except RuntimeError as error:
-                self.assertIs(error, original_error)
-                traceback_names = []
-                traceback = error.__traceback__
-                while traceback is not None:
-                    traceback_names.append(traceback.tb_frame.f_code.co_name)
-                    traceback = traceback.tb_next
-                self.assertIn("_execute_mock_call", traceback_names)
-                self.assertIn("__get_complete_sequence", traceback_names)
-            else:
-                self.fail("expected the injected BLAST retrieval exception")
+            records = searcher.get_orthologs("QUERY", evidence_collector=evidence)
 
-        retained = [event for event in evidence.events if event["event"] == "ortholog"]
-        failures = [event for event in evidence.events if event["event"] == "ortholog_retrieval" and event["status"] == "failed"]
-        summaries = [event for event in evidence.events if event["event"] == "blast_search_summary"]
-        self.assertEqual([event["ortholog"].accession for event in retained], [
-            "NP_000001.1", "NP_000002.1", "NP_000003.1",
+        self.assertEqual([record.accession for record in records], [
+            "NP_000001.1", "NP_000003.1", "NP_000004.1",
         ])
-        self.assertEqual(len(failures), 1)
-        self.assertEqual(failures[0]["hit_id"], "ref|NP_000004.1|")
-        self.assertEqual(len(summaries), 1)
-        self.assertEqual(summaries[0]["status"], "retrieval-failed")
-        self.assertEqual(summaries[0]["retrieved_count"], 3)
+        skipped = [event for event in evidence.events
+                   if event["event"] == "ortholog_retrieval" and event["status"] == "skipped"]
+        self.assertEqual([event["hit_id"] for event in skipped], ["ref|NP_000002.1|"])
+        # Unexpected errors are reported by type only, never by their message,
+        # so command arguments or credentials cannot leak into results.
+        self.assertIn("ref|NP_000002.1|: RuntimeError", skipped[0]["error"])
+        self.assertIn("NP_000002.1: RuntimeError", skipped[0]["error"])
+        summaries = [event for event in evidence.events if event["event"] == "blast_search_summary"]
+        self.assertEqual(summaries[-1]["status"], "partial-retrieval-failure")
+        self.assertEqual(summaries[-1]["retrieved_count"], 3)
+        self.assertEqual(len(searcher.last_failures), 1)
+        self.assertEqual(searcher.last_failures[0]["item"], "hit-retrieval")
+        self.assertEqual(searcher.last_failures[0]["hit_id"], "ref|NP_000002.1|")
+
+    def test_last_failures_is_reset_on_each_search(self):
+        searcher = self.make_searcher()
+        self.assertEqual(searcher.last_failures, [])
+        self.mock_run.side_effect = [
+            SimpleNamespace(stdout="<xml>"),
+            subprocess.CalledProcessError(1, "blastdbcmd", stderr="gone"),
+            subprocess.CalledProcessError(1, "blastdbcmd", stderr="gone"),
+            SimpleNamespace(stdout="<xml>"),
+            SimpleNamespace(stdout="SEQUENCE"),
+        ]
+        alignment = make_alignment()
+        alignment.accession = "XP_1"
+        with patch("lverage.blast.NCBIXML.parse", side_effect=lambda handle: iter([
+            SimpleNamespace(alignments=[alignment])
+        ])):
+            self.assertEqual(searcher.get_orthologs("QUERY"), [])
+            self.assertEqual(len(searcher.last_failures), 1)
+            self.assertEqual(len(searcher.get_orthologs("QUERY")), 1)
+        self.assertEqual(searcher.last_failures, [])
 
     def test_fourth_hit_skip_keeps_first_three_and_reports_partial_retrieval(self):
         searcher = self.make_searcher()
@@ -246,7 +261,7 @@ class LocalBlastSearcherTests(unittest.TestCase):
         self.assertEqual(skipped[0]["description"], "Homeobox protein [Homo sapiens]")
         self.assertEqual(skipped[0]["species_tax_id"], 9606)
         self.assertEqual(skipped[0]["identity_ratio"], 0.8)
-        self.assertEqual(skipped[0]["query_coverage_ratio"], 20.0)
+        self.assertEqual(skipped[0]["query_coverage_ratio"], 1.0)
         self.assertEqual(len(summaries), 1)
         self.assertEqual(summaries[0]["status"], "partial-retrieval-failure")
 
@@ -278,30 +293,37 @@ class LocalBlastSearcherTests(unittest.TestCase):
         self.assertEqual(len(summaries), 1)
         self.assertEqual(summaries[0]["status"], "evidence-write-failed")
 
-    def test_ortholog_record_construction_failure_has_distinct_summary(self):
+    def test_ortholog_record_construction_failure_skips_that_hit(self):
         searcher = self.make_searcher()
-        original_error = ValueError("invalid ortholog record")
+        first, second = make_alignment(), make_alignment()
+        second.accession, second.hit_id = "NP_000002.1", "ref|NP_000002.1|"
         self.mock_run.side_effect = [
             SimpleNamespace(stdout="<xml>"),
-            SimpleNamespace(stdout="SEQUENCE"),
+            SimpleNamespace(stdout="SEQUENCE1"),
+            SimpleNamespace(stdout="SEQUENCE2"),
         ]
         evidence = EvidenceCollector()
+        from lverage import blast as blast_module
+        real_make = blast_module._make_ortholog
+
+        def make(hit, sequence):
+            if hit["accession"] == "NP_000001.1":
+                raise ValueError("invalid ortholog record")
+            return real_make(hit, sequence)
 
         with patch("lverage.blast.NCBIXML.parse", return_value=iter([
-            SimpleNamespace(alignments=[make_alignment()])
-        ])), patch("lverage.blast._make_ortholog", side_effect=original_error):
-            with self.assertRaises(ValueError) as raised:
-                searcher.get_orthologs("QUERY", evidence_collector=evidence)
+            SimpleNamespace(alignments=[first, second])
+        ])), patch("lverage.blast._make_ortholog", side_effect=make):
+            records = searcher.get_orthologs("QUERY", evidence_collector=evidence)
 
-        self.assertIs(raised.exception, original_error)
+        self.assertEqual([record.accession for record in records], ["NP_000002.1"])
+        skipped = [event for event in evidence.events
+                   if event["event"] == "ortholog_retrieval" and event["status"] == "skipped"]
+        self.assertEqual(len(skipped), 1)
+        self.assertIn("record construction failed: ", skipped[0]["error"])
         summaries = [event for event in evidence.events if event["event"] == "blast_search_summary"]
-        self.assertEqual(len(summaries), 1)
-        self.assertEqual(summaries[0]["status"], "record-construction-failed")
-        self.assertFalse(any(
-            event["event"] == "blast_search_summary"
-            and event["status"] == "evidence-write-failed"
-            for event in evidence.events
-        ))
+        self.assertEqual(summaries[-1]["status"], "partial-retrieval-failure")
+        self.assertIn("record construction failed", searcher.last_failures[0]["error"])
 
     def test_no_alignments_emit_explicit_no_hits_with_reporting(self):
         searcher = self.make_searcher()

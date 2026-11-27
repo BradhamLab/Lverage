@@ -18,6 +18,33 @@ from lverage.ortholog_searcher import OrthologRecord, OrthologSearcherTemplate
 from lverage.pipeline import Lverage
 
 
+def stub_identities(pipeline, *, return_value=None, side_effect=None):
+    """Patch the pipeline's alignment component to return fixed identities.
+
+    The pipeline asks ``alignment_component.calc_identities`` for one ratio per
+    matching ortholog domain. ``return_value`` answers every domain with the
+    same ratio; ``side_effect`` is either an exception to raise or an iterable
+    of ratios consumed one per domain, in the order the pipeline requests them.
+    """
+
+    if isinstance(side_effect, BaseException) or (
+        isinstance(side_effect, type) and issubclass(side_effect, BaseException)
+    ):
+        def calc_identities(query_dbd, ortholog_dbds):
+            raise side_effect
+    elif side_effect is not None:
+        values = iter(side_effect)
+
+        def calc_identities(query_dbd, ortholog_dbds):
+            return [next(values) for _ in ortholog_dbds]
+    else:
+        def calc_identities(query_dbd, ortholog_dbds):
+            return [return_value for _ in ortholog_dbds]
+
+    return patch.object(pipeline.alignment_component, "calc_identities",
+                        side_effect=calc_identities)
+
+
 class StubOrfSearcher(OrfSearcherTemplate):
 
     def __init__(self, results):
@@ -249,7 +276,9 @@ class LverageCliTests(unittest.TestCase):
         pipeline.ortholog_searcher = IncrementalPartialSearcher([make_ortholog(f"NP_{i}") for i in range(1, 4)])
         code, _ = self.run_cli(pipeline, *self.arguments())
         rows = self.read_rows(self.root / "bundle")
-        self.assertEqual(code, 1)
+        # Changed for #21: hits 1-3 still give a usable result, so the gene is
+        # "partial" (exit 0) rather than failed (exit 1).
+        self.assertEqual(code, 0)
         self.assertEqual([r["BLAST Accession"] for r in rows], ["NP_1", "NP_2", "NP_3", "NP_4"])
         self.assertEqual(rows[-1]["BLAST Status"], "skipped")
         self.assertEqual(rows[-1]["BLAST Hit ID"], "native|hit4|")
@@ -258,7 +287,11 @@ class LverageCliTests(unittest.TestCase):
         self.assertEqual(rows[-1]["BLAST Identity Percent"], "80.0")
         self.assertEqual(rows[-1]["Query Coverage Percent"], "90.0")
         self.assertIn("partial-retrieval-failure", rows[0]["BLAST Outcome"])
-        self.assertEqual(rows[0]["Gene Status"], "failed")
+        self.assertEqual(rows[0]["Gene Status"], "partial")
+        metadata = json.loads((self.root / "bundle" / "metadata.json").read_text())
+        self.assertEqual(metadata["summary"]["genes_partial"], 1)
+        self.assertEqual([(e["stage"], e["item"], e["status"]) for e in metadata["errors"]],
+                         [("blast", "hit-retrieval", "skipped")])
 
     def test_multiple_motifs_each_have_one_correctly_supported_row(self):
         self.write_fasta("motifs.fa")
@@ -321,16 +354,35 @@ class LverageCliTests(unittest.TestCase):
                          {("0", "0"), ("0", "4"), ("4", "0"), ("4", "4")})
         self.assertTrue(all(r["Motif Matrix ID"] == "MA0001.1" for r in rows))
 
-    def test_later_ortholog_failure_preserves_completed_first_ortholog_evidence(self):
+    def test_later_ortholog_failure_skips_that_hit_and_aligns_the_first(self):
+        # Rewritten from 37182ea for #21: a later hit's Pfam failure is listed
+        # as a skipped item; the first hit is still aligned and searched, the
+        # gene is "partial" and the run exits 0.
         self.write_fasta("later.fa")
         pipeline = self.make_pipeline(orfs={"ACGT": ["AAAA"]},
             domains={"AAAA": [DomainRecord("Homeobox", "PF00046.1", 0, 4)]},
             orthologs=[make_ortholog("NP_first"), make_ortholog("NP_second", "CCCC")], scanner_fail_on="CCCC")
         code, _ = self.run_cli(pipeline, *self.arguments())
         rows = self.read_rows(self.root / "bundle")
-        self.assertEqual(code, 1)
-        self.assertTrue(any(r["BLAST Accession"] == "NP_first" and r.get("Global Alignment ID") for r in rows))
-        self.assertTrue(any(r["BLAST Accession"] == "NP_second" and r["Hit Pfam Status"] == "failed" for r in rows))
+        self.assertEqual(code, 0)
+        first = [r for r in rows if r["BLAST Accession"] == "NP_first"]
+        self.assertTrue(first and all(r["Hit Pfam ID"] == "PF00046.1" for r in first))
+        self.assertTrue(any(r["Global Alignment ID"] and r["BLAST Accession"] == "NP_first" for r in rows))
+        # The first hit's pair passes the threshold (a usable result); the stub
+        # database returns no motifs, so the outcome is NO_MOTIF.
+        self.assertTrue(any(r["Global Alignment Threshold Passed"] == "true" for r in first))
+        second = [r for r in rows if r["BLAST Accession"] == "NP_second"]
+        self.assertTrue(any(r["Hit Pfam Status"] == "failed" and r["Hit Pfam Error"] for r in second))
+        self.assertFalse(any(r["Global Alignment ID"] for r in second))
+        self.assertEqual({r["Gene Status"] for r in rows}, {"partial"})
+        metadata = json.loads((self.root / "bundle" / "metadata.json").read_text())
+        self.assertEqual(metadata["summary"]["genes_partial"], 1)
+        self.assertEqual(metadata["summary"]["genes_completed"], 1)
+        self.assertEqual(metadata["summary"]["genes_failed"], 0)
+        self.assertEqual(metadata["completion"], "completed")
+        skipped = [e for e in metadata["errors"] if e.get("status") == "skipped"]
+        self.assertEqual([(e["gene"], e["stage"], e["item"]) for e in skipped],
+                         [("later", "ortholog_pfam", "blast-hit")])
 
     def test_jaspar_failure_preserves_prior_motif_and_alignment_evidence(self):
         self.write_fasta("jaspar.fa")
@@ -342,7 +394,10 @@ class LverageCliTests(unittest.TestCase):
         code, _ = self.run_cli(pipeline, *self.arguments())
         rows = self.read_rows(self.root / "bundle")
         self.assertEqual(code, 1)
-        self.assertEqual(sum(bool(r["Global Alignment ID"]) for r in rows), 2)
+        # Both query domains share base accession PF00046 with both ortholog
+        # domains, so there are four pairs. All four are aligned before the
+        # first motif search, and the second motif request fails.
+        self.assertEqual(sum(bool(r["Global Alignment ID"]) for r in rows), 4)
         self.assertEqual(sum(bool(r["Motif Matrix ID"]) for r in rows), 1)
         failed = [r for r in rows if r["Motif Status"] == "failed"]
         self.assertEqual(len(failed), 1)
@@ -386,7 +441,7 @@ class LverageCliTests(unittest.TestCase):
             "AAAA": [DomainRecord("Homeobox", "PF00046.1", 0, 4)],
             "CCCC": [DomainRecord("Homeobox", "PF00046.2", 0, 4)]},
             orthologs=[make_ortholog(sequence="CCCC")])
-        with patch.object(pipeline, "_calculate_domain_identity", side_effect=RuntimeError("alignment failed")):
+        with stub_identities(pipeline, side_effect=RuntimeError("alignment failed")):
             code, _ = self.run_cli(pipeline, *self.arguments())
         rows = self.read_rows(self.root / "bundle")
         self.assertEqual(code, 1)

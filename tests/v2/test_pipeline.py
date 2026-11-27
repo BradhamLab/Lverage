@@ -234,36 +234,45 @@ class LveragePipelineTests(unittest.TestCase):
             [0.80, 0.81, 0.84, 0.85, 0.82, 0.83, 0.86, 0.87],
         )
 
+    # Issue #21: a failing or invalid alignment skips the affected domain
+    # pairs; it no longer ends the run.
+    def assert_pair_skipped(self, pipeline, message):
+        evidence = EvidenceCollector()
+        self.assertEqual(pipeline.run("QUERY", evidence_collector=evidence), [])
+        self.assertEqual(pipeline.lverage_code, LverageCode.NO_VALID_DBD)
+        self.assertEqual(pipeline.run_status, "failed")
+        self.assertEqual(len(pipeline.stage_failures), 1)
+        failure = pipeline.stage_failures[0]
+        self.assertEqual((failure["stage_name"], failure["item"]), ("alignment", "domain-pair"))
+        self.assertIn(message, failure["error"])
+        events = [e for e in evidence.events if e["event"] == "stage_failure"]
+        self.assertEqual(len(events), 1)
+        self.assertIs(events[0]["ortholog_domain"], pipeline.domain_scanner.domains["AAAA"][0])
+        self.assertFalse(any(e["event"] == "domain_comparison" for e in evidence.events))
+        self.assertEqual(
+            [e["status"] for e in evidence.events if e["event"] == "gene_outcome"], ["failed"])
+
     def test_alignment_component_must_return_one_score_per_candidate(self):
-        alignment = RecordingAlignment([[]])
-        pipeline = self.make_pipeline(alignment_component=alignment)
+        pipeline = self.make_pipeline(alignment_component=RecordingAlignment([[]]))
+        self.assert_pair_skipped(pipeline, "one ratio per ortholog domain, got 0 for 1")
 
-        with self.assertRaises(ValueError):
-            pipeline.run("QUERY")
-
-    def test_type_error_from_alignment_component_propagates_unchanged(self):
-        original_error = TypeError("alignment implementation failed")
-
+    def test_error_from_alignment_component_skips_its_pairs(self):
         class FailingAlignment(AlignmentTemplate):
 
             def calc_identities(self, query_dbd, ortholog_dbds):
-                raise original_error
+                raise TypeError("alignment implementation failed")
 
         pipeline = self.make_pipeline(alignment_component=FailingAlignment())
-
-        with self.assertRaises(TypeError) as raised:
-            pipeline.run("QUERY")
-
-        self.assertIs(raised.exception, original_error)
+        self.assert_pair_skipped(pipeline, "alignment implementation failed")
+        self.assertEqual(pipeline.stage_failures[0]["exception_type"], "TypeError")
 
     def test_alignment_component_scores_must_be_finite_ratios(self):
-        for invalid_score in [float("nan"), -0.1, 1.1, "1.0", True]:
+        for invalid_score in [float("nan"), float("inf"), -0.1, 1.1, "1.0", True, None]:
             with self.subTest(score=invalid_score):
                 pipeline = self.make_pipeline(
                     alignment_component=RecordingAlignment([[invalid_score]])
                 )
-                with self.assertRaises(ValueError):
-                    pipeline.run("QUERY")
+                self.assert_pair_skipped(pipeline, f"got {invalid_score!r}")
 
     def test_longest_distinct_orf_with_an_accepted_domain_is_selected(self):
         pipeline = self.make_pipeline(
@@ -362,7 +371,10 @@ class LveragePipelineTests(unittest.TestCase):
             for event in evidence.events
         ))
 
-    def test_later_ortholog_domain_failure_keeps_earlier_events(self):
+    def test_later_ortholog_domain_failure_skips_only_that_ortholog(self):
+        # Rewritten from 37182ea for #21: a later ortholog's Pfam failure is
+        # recorded, that ortholog is skipped, and the first ortholog is still
+        # aligned and searched for motifs.
         first = make_ortholog("AAAA")
         second = make_ortholog("TTTT")
         second.accession = "NP_000002.1"
@@ -378,14 +390,25 @@ class LveragePipelineTests(unittest.TestCase):
             "AAAA": [DomainRecord("Homeobox", "PF00046.1", 0, 4)],
         })
         evidence = EvidenceCollector()
-        with self.assertRaisesRegex(RuntimeError, "later ortholog Pfam failed"):
-            pipeline.run("QUERY", evidence_collector=evidence)
+        records = pipeline.run("QUERY", evidence_collector=evidence)
         retained = [event for event in evidence.events if event["event"] == "ortholog"]
         domains = [event for event in evidence.events if event["event"] == "ortholog_domain"]
         comparisons = [event for event in evidence.events if event["event"] == "domain_comparison"]
+        failures = [event for event in evidence.events if event["event"] == "stage_failure"]
         self.assertEqual(len(retained), 2)
         self.assertEqual(len(domains), 1)
         self.assertEqual(len(comparisons), 1)
+        self.assertIs(comparisons[0]["ortholog"], first)
+        self.assertEqual([record.ortholog.accession for record in records], ["NP_000001.1"])
+        self.assertEqual(len(failures), 1)
+        self.assertIs(failures[0]["ortholog"], second)
+        self.assertEqual(failures[0]["stage"], "ortholog_pfam")
+        self.assertEqual(failures[0]["error"], "later ortholog Pfam failed")
+        self.assertEqual(pipeline.lverage_code, LverageCode.SUCCESS)
+        self.assertEqual(pipeline.run_status, "partial")
+        outcome = [event for event in evidence.events if event["event"] == "gene_outcome"]
+        self.assertEqual(outcome[-1]["status"], "partial")
+        self.assertIn("1 item(s) skipped", outcome[-1]["detail"])
 
     def test_later_motif_failure_keeps_earlier_motif_event(self):
         first_record = ExampleMotifRecord("MA0001.1")
@@ -414,7 +437,10 @@ class LveragePipelineTests(unittest.TestCase):
         motifs = [event for event in evidence.events if event["event"] == "motif"]
         comparisons = [event for event in evidence.events if event["event"] == "domain_comparison"]
         self.assertEqual(len(motifs), 1)
-        self.assertEqual(len(comparisons), 2)
+        # All four same-family domain pairs are compared before the first
+        # motif search; the second motif request then fails.
+        self.assertEqual(len(comparisons), 4)
+        self.assertEqual(len(database.requests), 2)
 
     def test_stop_after_alignment_does_not_call_motif_database(self):
         database = StubMotifDB(motifs=[ExampleMotifRecord("MA0001.1")])

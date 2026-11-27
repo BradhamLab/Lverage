@@ -149,7 +149,8 @@ class OrffinderOrfSearcherTests(unittest.TestCase):
                     searcher.get_orfs(invalid)
 
     def test_validates_configuration(self):
-        with self.assertRaises(TypeError):
+        # #16: wrong types for numeric parameters raise ValueError too.
+        with self.assertRaisesRegex(ValueError, "minimum_length .*got True"):
             OrffinderOrfSearcher(minimum_length=True)
         with self.assertRaises(ValueError):
             OrffinderOrfSearcher(minimum_length=0)

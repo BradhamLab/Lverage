@@ -10,6 +10,7 @@ import subprocess
 
 from Bio.Blast import NCBIXML
 
+from ._validation import is_finite_real, require_integer, require_real
 from .ortholog_searcher import OrthologRecord, OrthologSearcherTemplate
 
 
@@ -37,9 +38,7 @@ def _check_positive_int(name, value):
     ``bool`` and non-integral numbers (including NaN and infinities) are
     rejected; the message names the parameter and the rejected value.
     """
-    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-        raise ValueError(f"{name} must be a positive integer, got {value!r}")
-    return value
+    return require_integer(value, name, minimum=1)
 
 
 def _resolve_executable(executable : str) -> str:
@@ -57,9 +56,9 @@ def _copy_species_map(species_map : Mapping[str, int]) -> dict[str, int]:
     for species_name, species_tax_id in species_map.items():
         if not isinstance(species_name, str) or not species_name.strip():
             raise ValueError("species_map names must be nonempty strings")
-        if isinstance(species_tax_id, bool) or not isinstance(species_tax_id, int) or species_tax_id <= 0:
-            raise ValueError("species_map taxonomic identifiers must be positive integers")
-        copied_map[species_name] = species_tax_id
+        copied_map[species_name] = require_integer(
+            species_tax_id, f"species_map[{species_name!r}]", minimum=1,
+        )
     return copied_map
 
 
@@ -159,19 +158,41 @@ def _parse_blast_alignments(blast_xml, query_length, species_lookup, excluded_te
                     LOGGER.warning("Skipping BLAST hit with an unresolved species: %s", description)
                     continue
 
-            best_hsp = min(alignment.hsps, key=lambda hsp: hsp.expect)
+            hsps = list(alignment.hsps)
+            if not hsps:
+                LOGGER.warning("Skipping BLAST hit without HSPs: %s", description)
+                continue
+            bad_expects = [hsp.expect for hsp in hsps
+                           if not is_finite_real(hsp.expect, minimum=0)]
+            if bad_expects:
+                # min() over NaN is order dependent, so any invalid E-value
+                # makes the best-HSP choice untrustworthy.
+                LOGGER.warning(
+                    "Skipping BLAST hit with a non-finite or negative E-value %r: %s",
+                    bad_expects[0], description,
+                )
+                continue
+            best_hsp = min(hsps, key=lambda hsp: hsp.expect)
+            identity = best_hsp.identities / best_hsp.align_length
+            query_coverage = (
+                best_hsp.query_end - best_hsp.query_start + 1
+            ) / query_length
+            for metric_name, metric in (("identity", identity),
+                                        ("query_coverage", query_coverage)):
+                if not is_finite_real(metric, minimum=0, maximum=1):
+                    raise ValueError(
+                        f"BLAST {metric_name} must be a finite ratio from 0 to 1, got {metric!r}"
+                    )
             hits.append({
                 "accession": alignment.accession,
                 "description": description,
                 "hit_id": getattr(alignment, "hit_id", None),
                 "species_name": species[0],
                 "species_tax_id": species[1],
-                "evalue": best_hsp.expect,
+                "evalue": float(best_hsp.expect),
                 "bit_score": getattr(best_hsp, "bits", None),
-                "identity": best_hsp.identities / best_hsp.align_length,
-                "query_coverage": (
-                    best_hsp.query_end - best_hsp.query_start + 1
-                ) / query_length,
+                "identity": float(identity),
+                "query_coverage": float(query_coverage),
             })
         except (AttributeError, TypeError, ValueError, ZeroDivisionError):
             LOGGER.warning("Skipping malformed BLAST hit", exc_info=True)
@@ -221,6 +242,38 @@ def _make_ortholog(hit, sequence):
     )
 
 
+def _hit_failure(hit, reason):
+    """Describe one skipped BLAST hit for ``LocalBlastSearcher.last_failures``."""
+    return {
+        "stage_name": "blast", "item": "hit-retrieval",
+        "hit_id": hit.get("hit_id"), "accession": hit.get("accession"),
+        "species_name": hit.get("species_name"), "species_tax_id": hit.get("species_tax_id"),
+        "error": f"BLAST hit {hit.get('hit_id') or hit.get('accession')} skipped: {reason}",
+    }
+
+
+def _safe_search_reason(error):
+    """Return a redacted diagnostic for a failed per-species blastp search.
+
+    Uses the tool's stderr when there is one, otherwise the exception's own
+    message (never the command line), with the same redaction as retrieval.
+    """
+    detail = getattr(error, "stderr", None)
+    if isinstance(detail, bytes):
+        detail = detail.decode("utf-8", errors="replace")
+    if isinstance(detail, str) and detail.strip():
+        return _safe_retrieval_reason(error)
+    message = str(error) if not isinstance(error, subprocess.CalledProcessError) else ""
+    return _redact(f"{type(error).__name__}: {message or 'blastp search failed'}")
+
+
+def _redact(detail):
+    detail = re.sub(r"https?://[^\s]+", "<url-redacted>", detail)
+    detail = re.sub(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", "<email-redacted>", detail)
+    detail = re.sub(r"(?i)(token|password|secret|api[_-]?key)=([^\s&]+)", r"\1=<redacted>", detail)
+    return detail.strip()
+
+
 def _safe_retrieval_reason(error):
     """Return a diagnostic without echoing command arguments or credentials."""
     detail = getattr(error, "stderr", None)
@@ -264,7 +317,8 @@ class LocalBlastSearcher(OrthologSearcherTemplate):
     blastdbcmd_path : str, optional
         Executable name or path for ``blastdbcmd``
     evalue_threshold : float, optional
-        Maximum BLAST expectation value
+        Maximum BLAST expectation value; a finite real number greater than
+        zero (``bool`` and NaN are rejected with ``ValueError``)
     top_n : int, optional
         Maximum number of hits retained per species (default 20). Hits are
         filtered by description and species first, then ranked within each
@@ -314,8 +368,9 @@ class LocalBlastSearcher(OrthologSearcherTemplate):
         if database_path is not None and (
                 not isinstance(database_path, str) or not database_path.strip()):
             raise ValueError(f"database_path must be a nonempty string, got {database_path!r}")
-        if not isinstance(evalue_threshold, (int, float)) or evalue_threshold <= 0:
-            raise ValueError("evalue_threshold must be positive")
+        evalue_threshold = require_real(
+            evalue_threshold, "evalue_threshold", minimum=0, min_inclusive=False,
+        )
         top_n = _check_positive_int("top_n", top_n)
         if max_target_seqs is not None:
             max_target_seqs = _check_positive_int("max_target_seqs", max_target_seqs)
@@ -365,6 +420,7 @@ class LocalBlastSearcher(OrthologSearcherTemplate):
             self.database_residues[source["database_path"]] = residues
         # E-values from separate per-species searches are made comparable by
         # giving every search the size of the union of the databases.
+        self.last_failures = []
         self.dbsize = (
             None if self.species_databases is None
             else sum(self.database_residues.values())
@@ -393,6 +449,18 @@ class LocalBlastSearcher(OrthologSearcherTemplate):
         list
             Resolved ortholog records, at most ``top_n`` per species, ordered
             by E-value, then bit score (higher first), then accession
+
+        Notes
+        -----
+        One failing item does not end the search. A hit whose complete
+        sequence cannot be retrieved, or whose record cannot be built, is
+        skipped; in per-species mode a species whose blastp run fails is
+        skipped and the other species are searched. Each skipped item is
+        appended to ``last_failures`` (reset on every call) as a dict with
+        ``stage_name``, ``item`` (``"hit-retrieval"`` or ``"species-search"``),
+        ``error`` and identifying fields. The search still raises when every
+        species fails, when the combined database search fails, or when the
+        evidence collector fails.
         """
 
         if not isinstance(sequence, str) or not sequence.strip():
@@ -401,8 +469,10 @@ class LocalBlastSearcher(OrthologSearcherTemplate):
         if evidence_collector is not None:
             evidence_collector.set_stage("blast")
 
+        self.last_failures = []
         raw_count = 0
         filtered_hits = []
+        source_errors = []
         for source in self._sources:
             command = [
                 self.blastp_path,
@@ -414,24 +484,51 @@ class LocalBlastSearcher(OrthologSearcherTemplate):
             ]
             if self.dbsize is not None:
                 command += ["-dbsize", str(self.dbsize)]
-            result = subprocess.run(
-                command,
-                input=f">query\n{sequence}\n",
-                capture_output=True,
-                check=True,
-                text=True,
-            )
-            source_count, source_hits = _parse_blast_alignments(
-                result.stdout,
-                len(sequence),
-                self.__species_lookup,
-                self.excluded_terms,
-                fixed_species=source["species"],
-            )
+            try:
+                result = subprocess.run(
+                    command,
+                    input=f">query\n{sequence}\n",
+                    capture_output=True,
+                    check=True,
+                    text=True,
+                )
+                source_count, source_hits = _parse_blast_alignments(
+                    result.stdout,
+                    len(sequence),
+                    self.__species_lookup,
+                    self.excluded_terms,
+                    fixed_species=source["species"],
+                )
+            except Exception as error:
+                # A combined database is the only source, so its failure
+                # still ends the search. In per-species mode one species'
+                # failure is recorded and the other species are searched.
+                if self.species_databases is None:
+                    raise
+                source_errors.append(error)
+                species_name, species_tax_id = source["species"]
+                reason = _safe_search_reason(error)
+                LOGGER.warning(
+                    "BLAST search failed for %s (%s); continuing with the other species: %s",
+                    species_name, species_tax_id, reason,
+                )
+                failure = {
+                    "stage_name": "blast", "item": "species-search",
+                    "species_name": species_name, "species_tax_id": species_tax_id,
+                    "error": f"blastp failed for {species_name} ({species_tax_id}): {reason}",
+                    "exception_type": type(error).__name__,
+                }
+                self.last_failures.append(failure)
+                if evidence_collector is not None:
+                    evidence_collector.emit("stage_failure", status="failed", **failure)
+                continue
             raw_count += source_count
             for hit in source_hits:
                 hit["database_path"] = source["database_path"]
             filtered_hits.extend(source_hits)
+        if source_errors and len(source_errors) == len(self._sources):
+            # Every species failed: there is no usable search result.
+            raise source_errors[0]
         orthologs = []
         hits = _top_n_per_species(filtered_hits, self.top_n)
         if evidence_collector is not None:
@@ -445,8 +542,6 @@ class LocalBlastSearcher(OrthologSearcherTemplate):
             )
 
         skipped_count = 0
-        retrieval_exception = None
-        record_exception = None
         evidence_exception = None
 
         def emit_evidence(event, **payload):
@@ -495,18 +590,19 @@ class LocalBlastSearcher(OrthologSearcherTemplate):
                         )
                         continue
                     except Exception as error:
-                        retrieval_exception = error
-                        try:
-                            emit_evidence(
-                                "ortholog_retrieval", status="failed",
-                                hit_id=hit.get("hit_id"), accession=hit.get("accession"),
-                                attempted_identifier=entry,
-                                error=_safe_retrieval_reason(error),
-                                **retrieval_fields,
-                            )
-                        except Exception:
-                            LOGGER.exception("Failed to emit BLAST retrieval diagnostic")
-                        raise
+                        # Unexpected (not a blastdbcmd exit status): record it
+                        # against this hit and move on to the next one.
+                        LOGGER.warning("Unexpected error retrieving BLAST hit %s", entry,
+                                       exc_info=True)
+                        reason = _safe_retrieval_reason(error)
+                        retrieval_errors.append(f"{entry}: {reason}")
+                        emit_evidence(
+                            "ortholog_retrieval", status="attempt-failed",
+                            hit_id=hit.get("hit_id"), accession=hit.get("accession"),
+                            attempted_identifier=entry, error=reason,
+                            **retrieval_fields,
+                        )
+                        continue
                     if complete_sequence:
                         break
                     retrieval_errors.append(f"{entry}: empty sequence returned")
@@ -524,6 +620,7 @@ class LocalBlastSearcher(OrthologSearcherTemplate):
                     )
                     skipped_count += 1
                     reason = "; ".join(retrieval_errors) or "no usable hit identifier was available"
+                    self.last_failures.append(_hit_failure(hit, reason))
                     emit_evidence(
                         "ortholog_retrieval", status="skipped",
                         hit_id=hit.get("hit_id"), accession=hit.get("accession"),
@@ -534,20 +631,24 @@ class LocalBlastSearcher(OrthologSearcherTemplate):
                 try:
                     ortholog = _make_ortholog(hit, complete_sequence)
                 except Exception as error:
-                    record_exception = error
-                    raise
+                    LOGGER.warning("Skipping BLAST hit whose record could not be built: %s",
+                                   hit.get("hit_id") or hit.get("accession"), exc_info=True)
+                    skipped_count += 1
+                    reason = f"record construction failed: {_safe_retrieval_reason(error)}"
+                    self.last_failures.append(_hit_failure(hit, reason))
+                    emit_evidence(
+                        "ortholog_retrieval", status="skipped",
+                        hit_id=hit.get("hit_id"), accession=hit.get("accession"),
+                        attempted_identifier="", error=reason,
+                        **retrieval_fields,
+                    )
+                    continue
                 orthologs.append(ortholog)
                 emit_evidence("ortholog", ortholog=ortholog, status="retained", error="")
         except Exception:
             if evidence_collector is not None:
                 try:
-                    if retrieval_exception is not None:
-                        failure_status = "retrieval-failed"
-                        failure_detail = _safe_retrieval_reason(retrieval_exception)
-                    elif record_exception is not None:
-                        failure_status = "record-construction-failed"
-                        failure_detail = _safe_retrieval_reason(record_exception)
-                    elif evidence_exception is not None:
+                    if evidence_exception is not None:
                         failure_status = "evidence-write-failed"
                         failure_detail = "evidence callback failed while reporting BLAST results"
                     else:

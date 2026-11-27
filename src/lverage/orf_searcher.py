@@ -31,6 +31,8 @@ from Bio.Seq import Seq
 from Bio.SeqRecord import SeqRecord
 from orffinder import orffinder
 
+from ._validation import require_integer
+
 class OrfSearcherTemplate(ABC):
     """
     Abstract class for OrfSearcher classes, containing all necessary functionalities
@@ -104,10 +106,7 @@ class OrffinderOrfSearcher(OrfSearcherTemplate):
                  start_codons: Sequence[str] = ("ATG",),
                  remove_nested: bool = False,
                  trim_trailing: bool = False):
-        if isinstance(minimum_length, bool) or not isinstance(minimum_length, int):
-            raise TypeError("minimum_length must be an integer")
-        if minimum_length <= 0:
-            raise ValueError("minimum_length must be greater than zero")
+        minimum_length = require_integer(minimum_length, "minimum_length", minimum=1)
 
         if isinstance(start_codons, (str, bytes)) or not isinstance(start_codons, Sequence):
             raise TypeError("start_codons must be a sequence of codon strings")
