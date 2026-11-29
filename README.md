@@ -41,11 +41,10 @@ python3 -m pip install -r requirements.txt
 
 ## Local BLAST Database Setup for V2
 
-Lverage finds orthologs by running BLAST against a local protein database that
-you build once. The database holds the proteins of the species you want
-orthologs from. If you study species A and want orthologs from B, C, and D,
-the database contains the proteomes of B, C, and D; A is the query, not part
-of the database.
+Lverage finds orthologs by running BLAST against local protein databases of
+the species you want orthologs from. If you study species A and want
+orthologs from B, C, and D, the databases hold the proteomes of B, C, and D;
+A is the query, not part of the databases.
 
 ### 1. Install the tools
 
@@ -56,11 +55,46 @@ installed with the Python package. With conda:
 conda install -c conda-forge -c bioconda blast ncbi-datasets-cli unzip
 ```
 
-### 2. Build the database
+### 2. Let Lverage build per-species databases (recommended)
 
 Look up the NCBI taxonomy ID of each ortholog species at
-<https://www.ncbi.nlm.nih.gov/taxonomy> and pass them to the script. This
-example builds a human, mouse, and fruit fly database:
+<https://www.ncbi.nlm.nih.gov/taxonomy> and list them in the species map:
+
+```json
+{"Homo sapiens": 9606, "Mus musculus": 10090, "Drosophila melanogaster": 7227}
+```
+
+Run `lverage` without `--blast-db`. Before any gene runs, it prints a
+one-line notice naming the species to download, then downloads each
+species' RefSeq reference proteome with `datasets`, builds one BLAST database
+per species with `makeblastdb -parse_seqids`, checks that retrieval works, and
+caches the result. Later runs reuse the cache; `--refresh-blast-db` rebuilds
+it. The cache is `--blast-db-cache DIR`, else `$LVERAGE_CACHE_DIR`, else
+`$XDG_CACHE_HOME/lverage`, else `~/Library/Caches/lverage` (macOS),
+`~/.cache/lverage` (Linux) or `%LOCALAPPDATA%\lverage\Cache` (Windows).
+
+Building needs network access. On a cluster whose compute nodes may be
+offline, fill the cache first on a machine that has access, using the same
+species map and cache directory as your jobs:
+
+```bash
+lverage build-blast-db --species-map species.json --blast-db-cache /shared/lverage-cache
+```
+
+If a database is missing and cannot be built, `lverage` stops at preflight
+with exit status 2 and names the tax IDs to build. With per-species databases
+each species is searched separately, the species of a hit comes from its
+database, at most 20 hits are kept per species (exactly, since no other
+species competes for BLAST's `-max_target_seqs` slots), and
+E-values stay comparable to a combined search because blastp is given the
+combined size of all the databases (`-dbsize`). See the
+[user guide](docs/user_guide.rst) for disk space, reproducibility and details.
+
+### 3. Or build one combined database yourself
+
+`scripts/make_blast_db.sh` still builds a single combined database, which you
+pass with `--blast-db PREFIX`. This example builds a human, mouse, and fruit
+fly database:
 
 ```bash
 scripts/make_blast_db.sh -t 9606,10090,7227 -o databases/orthologs
@@ -83,20 +117,20 @@ If you have a taxonomy-enabled BLAST database such as NCBI `nr` on disk, add
 `-n /path/to/nr` to extract the species from it rather than downloading. Run
 `scripts/make_blast_db.sh -h` for all options.
 
-### 3. Keep the output for Lverage
-
-Note the database prefix you chose and the species names the script prints
-at the end. Lverage needs both: the prefix says where to search, and the
-species names, mapped to their taxonomy IDs, tell it which hits count as
-orthologs. The names must match the headers exactly, including any strain
-suffix such as `Saccharomyces cerevisiae S288C`. Bacterial proteomes label
-many records with only a genus or group name, such as `Bacillus`, so map
-every printed name you want to count, not just the species. Two species of
-the same genus cannot be told apart by such a label, so expect their shared
-proteins to be attributed to whichever taxonomy ID you map that name to. See
-the
-[API documentation](docs/api/index.rst) for how to pass them to the V2
-pipeline.
+With a combined database, note the database prefix you chose and the species
+names the script prints at the end. Lverage needs both: the prefix says where
+to search, and the species names, mapped to their taxonomy IDs, tell it which
+hits count as orthologs. The names must match the headers exactly, including
+any strain suffix such as `Saccharomyces cerevisiae S288C`. Bacterial
+proteomes label many records with only a genus or group name, such as
+`Bacillus`, so map every printed name you want to count, not just the
+species. Two species of the same genus cannot be told apart by such a label,
+so expect their shared proteins to be attributed to whichever taxonomy ID you
+map that name to; per-species databases avoid this. BLAST's own
+`-max_target_seqs` limit also applies across all species of a combined
+database, so a species with only weak hits can still be crowded out. See the
+[API documentation](docs/api/index.rst) for how to pass either layout to the
+V2 pipeline.
 
 ## V2 Command-Line Interface
 
@@ -111,8 +145,10 @@ requirements and are not installed by this command.
 The V2 CLI is separate from the legacy workflow below. Run the installed
 `lverage` command or use `PYTHONPATH=src python -m lverage.cli` from the Lverage
 source checkout. It requires Python 3.11+, local BLAST+ and PfamScan tools/data,
-and a local protein database; full motif inference uses the JASPAR calculations
-adapted into Lverage and local JASPAR 2026 files, with no online requests.
+and local protein BLAST databases (built and cached automatically from NCBI
+unless you pass a combined `--blast-db`; that build is the only network step);
+full motif inference uses the JASPAR calculations adapted into Lverage and
+local JASPAR 2026 files, with no online requests.
 Users need the external reference data directory and ``JASPAR2026.sqlite``,
 but not the upstream checkout or a separate interpreter. HMMER/BLASTP remain
 external executables. An alignment-only stop does not require JASPAR resources.

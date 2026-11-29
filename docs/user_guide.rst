@@ -18,15 +18,17 @@ an installed ``lverage`` command or, from a source checkout, as
 it does not construct adapters, inspect external tools, or access a network.
 
 Prerequisites are the Python package dependencies, local BLAST+ executables
-(``blastp`` and ``blastdbcmd``), a usable local protein database, and a local
-PfamScan installation/database. Local motif inference uses the JASPAR profile
+(``blastp`` and ``blastdbcmd``), local protein BLAST databases for the ortholog
+species, and a local PfamScan installation/database. Lverage can build the
+BLAST databases itself (see `Local BLAST databases`_); that is the only step
+that uses the network, and it needs ``makeblastdb`` and the NCBI ``datasets``
+CLI as well. Local motif inference uses the JASPAR profile
 inference calculations adapted into Lverage from
 ``amathelier/JASPAR-inference-tool`` and local JASPAR 2026 reference data; it
 makes no online requests. Users do not need that source checkout, its Git
 history, an upstream entry point, or a separate Python environment. A run
-stopped after alignment does not require or inspect JASPAR data. The local BLAST
-database must support complete protein retrieval with ``blastdbcmd``. See the
-README's V2 local BLAST database instructions for building one.
+stopped after alignment does not require or inspect JASPAR data. Every local
+BLAST database must support complete protein retrieval with ``blastdbcmd``.
 
 Configure the external inference data directory and local
 ``JASPAR2026.sqlite`` using CLI options or the ``LVERAGE_JASPAR_DATA_DIR`` and
@@ -53,9 +55,11 @@ data directory contains the precomputed models, domain mappings, and BLAST
 databases generated for the JASPAR 2026 profile set; the separate SQLite file
 supplies exact-version matrices and annotations.
 
-Create a JSON species-name-to-NCBI-tax-ID map. Species names must match the
-bracketed names in BLAST descriptions (case-insensitive), and tax IDs must be
-positive integers:
+Create a JSON species-name-to-NCBI-tax-ID map. Tax IDs must be positive
+integers. With per-species databases (the default) each tax ID must appear
+once, and its name is used as the species of every hit from that species'
+database. With a combined database (``--blast-db``), species names must match
+the bracketed names in BLAST descriptions (case-insensitive):
 
 .. code-block:: json
 
@@ -64,11 +68,13 @@ positive integers:
      "Mus musculus": 10090
    }
 
-Example using portable placeholder paths:
+Example using portable placeholder paths. Without ``--blast-db``, the
+per-species BLAST databases are taken from the cache, and built first if
+they are missing:
 
 .. code-block:: console
 
-      lverage --input-dir ./inputs --blast-db /path/to/local-data/blast/proteins \
+      lverage --input-dir ./inputs \
          --species-map ./config/species-taxids.json \
          --pfam-db /path/to/local-data/pfam --output-dir /path/outside/repository/results \
          --jaspar-data-dir /path/to/local-data/jaspar-inference/files \
@@ -76,7 +82,8 @@ Example using portable placeholder paths:
          --blastp /path/to/blastp --hmmscan /path/to/hmmscan \
          --hmmalign /path/to/hmmalign
 
-For a local pre-JASPAR run that stops after domain alignment:
+For a local pre-JASPAR run that stops after domain alignment, searching a
+combined BLAST database you built yourself:
 
 .. code-block:: console
 
@@ -86,14 +93,17 @@ For a local pre-JASPAR run that stops after domain alignment:
          --output-dir /path/outside/repository/alignment-results \
          --stop-after alignment
 
-Required options are ``--input-dir``, ``--blast-db``, ``--species-map``,
-``--pfam-db``, and ``--output-dir``. The output directory must be new. It
+Required options are ``--input-dir``, ``--species-map``, ``--pfam-db``, and
+``--output-dir``. ``--blast-db PREFIX`` selects a single combined BLAST
+database; without it Lverage uses one cached database per species (see
+`Local BLAST databases`_). The output directory must be new. It
 contains four files: ``results.csv`` contains the scientific results,
 ``errors.csv`` contains execution diagnostics, ``orfs.fasta`` stores each
 unique candidate protein sequence once, and ``metadata.json`` records run
 settings and summaries. Optional executable
 overrides are ``--blastp`` (``blastp``),
-``--blastdbcmd`` (``blastdbcmd``), and ``--pfamscan`` (``pfam_scan.pl``).
+``--blastdbcmd`` (``blastdbcmd``), ``--makeblastdb`` (``makeblastdb``),
+``--datasets`` (``datasets``), and ``--pfamscan`` (``pfam_scan.pl``).
 The adapted motif inference also accepts ``--hmmscan`` and ``--hmmalign``
 overrides.
 ``--identity-threshold`` defaults to ``0.7``. Repeat ``--valid-pfam`` to
@@ -122,6 +132,123 @@ description filters. By default, descriptions containing ``hypothetical``,
 ``unnamed``, ``uncharacterized``, ``unknown``, or ``partial`` are excluded
 case-insensitively. An ``isoform`` label alone does not exclude a protein:
 isoform-labelled proteins are retained unless another exclusion applies.
+
+BLAST hits per species
+~~~~~~~~~~~~~~~~~~~~~~
+
+At most 20 BLAST hits are kept for each species in the species map, not across
+all species together. Hits with an excluded description term, or from a
+species outside the map, are discarded first; the rest are ranked within each
+species by E-value, then bit score (higher first), then accession.
+
+With per-species databases (the default) this limit is exact: each species is
+searched on its own, so a species whose hits are all weaker than another
+species' hits still contributes up to 20 of them. With a single combined
+database (``--blast-db``), BLAST's own ``-max_target_seqs`` limit (the larger
+of 20 x the number of species and 500) is applied across all species before
+Lverage sees the result, so such a species can still be cut off.
+
+Local BLAST databases
+~~~~~~~~~~~~~~~~~~~~~
+
+Lverage searches one of two BLAST database layouts:
+
+* **Per-species databases (default).** One protein database per tax ID in the
+  species map, built automatically from the species' NCBI RefSeq reference
+  proteome and cached. Each species is searched separately; a hit's species
+  and tax ID come from the database it was found in, not from its
+  description, and its complete sequence is retrieved from that database.
+* **A combined database** (``--blast-db PREFIX``), for example one built with
+  ``scripts/make_blast_db.sh``. Hit species are read from the last bracketed
+  field of each description. This is the previous behaviour and is unchanged.
+
+The two are mutually exclusive: ``--blast-db`` cannot be combined with
+``--blast-db-cache`` or ``--refresh-blast-db``.
+
+**Building.** Before any gene runs, Lverage checks the cache for every tax ID
+in the species map. If any database has to be built, it first prints one
+line to stderr naming the species to download and the cache directory. For
+each tax ID without a valid cached database it then runs
+``datasets download genome taxon <taxid> --reference --include protein``,
+builds the proteome with ``makeblastdb -dbtype prot -parse_seqids``, checks
+that ``blastdbcmd -entry`` can retrieve a record, and writes a manifest. A
+build fails with a clear message when NCBI has no RefSeq reference genome for
+the tax ID (including when the reference is a GenBank-only assembly), when the
+reference genome has no protein annotation, when the tax ID matches more than
+one reference assembly (use a species-level tax ID), when ``datasets``,
+``makeblastdb`` or ``blastdbcmd`` is missing from ``PATH``, when the download
+fails, or when ``makeblastdb`` or the retrieval check fails.
+
+**Cache location.** The cache directory is the first of:
+
+#. ``--blast-db-cache DIR``;
+#. the ``LVERAGE_CACHE_DIR`` environment variable;
+#. ``$XDG_CACHE_HOME/lverage`` (when ``XDG_CACHE_HOME`` is an absolute path);
+#. the platform cache directory: ``~/Library/Caches/lverage`` on macOS,
+   ``~/.cache/lverage`` on Linux, and ``%LOCALAPPDATA%\lverage\Cache`` on
+   Windows.
+
+Lverage never falls back to the current directory, refuses a cache inside the
+Lverage repository, and creates the directories it needs with user-only
+permissions. Databases are stored in a versioned layout,
+``<cache>/blast/v1/refseq-reference/<taxid>/``, holding ``manifest.json`` and
+the ``proteins.*`` BLAST files. On a shared cluster, point
+``LVERAGE_CACHE_DIR`` (or ``--blast-db-cache``) at project storage rather than
+a small home directory so that every job uses the same databases.
+
+**Disk space.** Each species needs roughly the size of its uncompressed
+protein FASTA for the BLAST database (from a few megabytes for a bacterium to
+tens of megabytes or more for a vertebrate), and about twice that temporarily
+while it is built. The downloaded archive and FASTA are deleted after the
+build; the manifest keeps the FASTA's SHA-256. Check usage with
+``du -sh <cache>/blast``.
+
+**Reproducibility and safety.** Builds run in a temporary directory inside
+the cache and are renamed into place only once complete, so a crash never
+leaves a half-built database that looks valid. A lock file per tax ID makes
+parallel jobs wait for one another instead of building the same database
+twice. An entry is treated as absent and rebuilt when its manifest is
+missing, unreadable, of an older manifest version or for another tax ID, or
+when its BLAST index files are missing. Valid entries never expire (there is
+no age limit), so later runs use exactly the same proteome;
+pass ``--refresh-blast-db`` to rebuild them (for example after a new RefSeq
+annotation release). Avoid refreshing while other jobs are searching the same
+cache. The manifest records the tax ID, the species name found in the FASTA
+headers, the assembly accession, the protein count, total residues, the
+FASTA's SHA-256, the build time, and the ``datasets`` and ``makeblastdb``
+versions. ``metadata.json`` copies each species database's manifest under
+``references.blast_databases.species_databases``.
+
+**Offline compute nodes.** Building needs network access, so it always
+happens before any gene runs. If a needed database is missing and cannot be
+built (no network, or no ``datasets``), the run stops at preflight with exit
+status 2, creates no output directory, names the missing tax IDs with the
+reason for each, and prints the ``lverage build-blast-db`` command to fill the
+cache. Whether
+your cluster's compute nodes can reach NCBI varies; to be safe, fill the
+cache in advance on a machine that can (for example a login node), using the
+same species map and cache directory as the jobs:
+
+.. code-block:: console
+
+      lverage build-blast-db --species-map ./config/species-taxids.json \
+         --blast-db-cache /path/to/shared/lverage-cache
+
+``build-blast-db`` runs no genes and needs no input, Pfam or output options.
+It prints one line per tax ID (built or cached, assembly accession, protein
+count and database prefix) and exits 0 when every database is usable, or 2
+otherwise. It also accepts ``--refresh-blast-db``, ``--datasets``,
+``--makeblastdb`` and ``--blastdbcmd``.
+
+**Comparable E-values.** An E-value depends on the size of the database
+searched. So that searching each species separately gives the same E-values
+(and the same meaning for the ``1e-6`` threshold) as searching one combined
+database of those species, every per-species blastp run is given ``-dbsize``
+equal to the total residue count of all the species databases in the run.
+``metadata.json`` records that value as ``settings.blast_dbsize``. E-values
+can still differ slightly from a combined search, because BLAST's edge-effect
+length adjustment uses the number of sequences in the database actually
+searched. Bit scores do not depend on database size.
 
 The CLI discovers ``.fa``, ``.fasta``, and ``.fna`` files nonrecursively,
 case-insensitively, in filename order. The filename stem labels results and
@@ -229,7 +356,14 @@ claimed. The aligned domain sequences are not exported.
 
 Metadata schema version 3 identifies this layout with
 ``results_format="compact-csv"`` and lists both CSV column sets. This replaces
-the wider grouped CSV layout. Fields containing commas, quotation marks, or
+the wider grouped CSV layout.
+``settings.blast_top_n`` counts hits per species (``blast_top_n_scope``).
+``settings.blast_dbsize`` records the ``-dbsize`` given to per-species blastp
+runs (``null`` with a combined database), and ``references.blast_databases``
+describes the BLAST database layout, cache directory and per-species
+manifests; ``references.blast_database_prefix`` is ``null`` in per-species
+mode.
+Fields containing commas, quotation marks, or
 line breaks follow standard CSV quoting rules.
 
 ``metadata.json`` records run timestamps, settings, input paths/checksums,
@@ -331,8 +465,9 @@ It is not the same as a protein FASTA used by protein-analysis tools. PfamScan
 (or another protein-domain scanner) operates on translated protein sequences;
 a BLAST protein database is built from protein FASTA records and searched with
 BLASTP. Do not use those protein records as the gene DNA input to motif
-inference. The README's V2 local BLAST database section describes the protein
-FASTA used to build that database.
+inference. The per-species BLAST databases are built from NCBI RefSeq protein
+FASTA (see `Local BLAST databases`_); the README's V2 local BLAST database
+section describes the protein FASTA used to build a combined database.
 
 Legacy command-line workflow and V2 Python API
 ----------------------------------------------
