@@ -905,7 +905,7 @@ class CliPerSpeciesTests(CacheTestCase):
     def test_metadata_schema_version_is_unchanged(self):
         self.run_main(self.args("--blast-db-cache", str(self.cache)))
         metadata = json.loads((self.root / "out" / "metadata.json").read_text())
-        self.assertEqual(metadata["schema_version"], 2)
+        self.assertEqual(metadata["schema_version"], 3)
 
     def test_repeated_tax_id_is_rejected_in_per_species_mode(self):
         self.species_map.write_text('{"Homo sapiens": 9606, "Human": 9606}')

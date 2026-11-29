@@ -370,7 +370,7 @@ class RunStateTests(unittest.TestCase):
 
 
 class CliRecoveryTests(unittest.TestCase):
-    """Skipped items reach results.csv, metadata errors and stderr; exit codes."""
+    """Skipped items reach errors.csv, metadata errors and stderr; exit codes."""
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -398,6 +398,10 @@ class CliRecoveryTests(unittest.TestCase):
         metadata = json.loads((self.root / "out" / "metadata.json").read_text())
         return code, rows, metadata, stderr.getvalue()
 
+    def errors(self):
+        with (self.root / "out" / "errors.csv").open(newline="") as handle:
+            return list(csv.DictReader(handle))
+
     def test_partial_gene_exits_zero_and_lists_each_skipped_item(self):
         self.write("alpha.fa", "ACGTA", "ACGTC")
         pipeline = build(orfs={"ACGTC": ["AAAA"]}, orf_fail={"ACGTA"},
@@ -405,14 +409,13 @@ class CliRecoveryTests(unittest.TestCase):
                          domain_fail={"GGGG"})
         code, rows, metadata, stderr = self.cli(pipeline)
         self.assertEqual(code, 0, stderr)
-        self.assertEqual({r["Gene Status"] for r in rows}, {"partial"})
-        self.assertIn("2 item(s) skipped", rows[0]["Gene Outcome"])
-        self.assertTrue(any(r["ORF Examination Status"] == "failed"
-                            and r["ORF Outcome"].startswith("fragment 1 skipped: ORF search failed")
-                            for r in rows))
-        self.assertTrue(any(r["BLAST Accession"] == "NP_2" and r["Hit Pfam Status"] == "failed"
-                            and "Pfam failed for GGGG" in r["Hit Pfam Error"] for r in rows))
-        self.assertTrue(any(r["BLAST Accession"] == "NP_1" and r["Motif Database"] == "StubDB"
+        errors = self.errors()
+        self.assertTrue(any(e["Stage"] == "orf"
+                            and e["Error"].startswith("fragment 1: ORF search failed")
+                            for e in errors))
+        self.assertTrue(any(e["Stage"] == "ortholog_pfam" and e["BLAST Accession"] == "NP_2"
+                            and "Pfam failed for GGGG" in e["Error"] for e in errors))
+        self.assertTrue(any(r["Hit Pfam Name"] and r["Global Alignment Identity Percent"]
                             for r in rows))
         skipped = [(e["stage"], e["item"]) for e in metadata["errors"] if e["status"] == "skipped"]
         self.assertEqual(skipped, [("orf", "sequence-fragment"), ("ortholog_pfam", "blast-hit")])
@@ -420,7 +423,7 @@ class CliRecoveryTests(unittest.TestCase):
             "genes_total": 1, "genes_completed": 1, "genes_failed": 0,
             "genes_intentionally_stopped": 0, "genes_partial": 1})
         self.assertEqual(metadata["completion"], "completed")
-        self.assertEqual(metadata["schema_version"], 2)
+        self.assertEqual(metadata["schema_version"], 3)
         self.assertIn("lverage: skipped sequence-fragment at orf for gene alpha:", stderr)
         self.assertIn("lverage: skipped blast-hit at ortholog_pfam for gene alpha:", stderr)
 
@@ -430,10 +433,8 @@ class CliRecoveryTests(unittest.TestCase):
         pipeline = build(orfs={"ACGTA": ["TTTT"], "ACGTC": ["AAAA"]}, domain_fail={"TTTT"})
         code, rows, metadata, stderr = self.cli(pipeline)
         self.assertEqual(code, 1)
-        status = {r["Gene"]: r["Gene Status"] for r in rows}
-        # beta succeeded with nothing skipped: its status is the outcome code.
-        self.assertEqual(status, {"alpha": "failed", "beta": "SUCCESS"})
-        self.assertTrue(any(r["Gene"] == "beta" and r["Motif Database"] == "StubDB" for r in rows))
+        self.assertEqual({r["Gene"] for r in rows}, {"alpha", "beta"})
+        self.assertEqual({e["Gene"] for e in self.errors()}, {"alpha"})
         self.assertEqual(metadata["summary"]["genes_failed"], 1)
         self.assertEqual(metadata["summary"]["genes_completed"], 1)
         self.assertEqual(metadata["summary"]["genes_partial"], 0)
@@ -450,10 +451,10 @@ class CliRecoveryTests(unittest.TestCase):
                          alignment=Identities([[float("nan"), 0.9]]))
         code, rows, metadata, _ = self.cli(pipeline, "--stop-after", "alignment")
         self.assertEqual(code, 0)
-        failed = [r for r in rows if r["Global Alignment Status"] == "failed"]
+        failed = [e for e in self.errors() if e["Stage"] == "alignment"]
         self.assertEqual(len(failed), 1)
         self.assertEqual(failed[0]["BLAST Accession"], "NP_1")
-        self.assertIn("got nan", failed[0]["Global Alignment Error"])
+        self.assertIn("got nan", failed[0]["Error"])
         self.assertEqual(metadata["summary"]["genes_intentionally_stopped"], 1)
         self.assertEqual(metadata["summary"]["genes_partial"], 1)
 
@@ -476,8 +477,8 @@ class CliRecoveryTests(unittest.TestCase):
         pipeline = build(orfs={"ACGTA": ["AAAA"]}, searcher=SpeciesFailure())
         code, rows, metadata, stderr = self.cli(pipeline)
         self.assertEqual(code, 0)
-        self.assertTrue(any(r["BLAST Status"] == "failed" and "Mus musculus" in r["BLAST Error"]
-                            for r in rows))
+        self.assertTrue(any(e["Stage"] == "blast" and "Mus musculus" in e["Error"]
+                            for e in self.errors()))
         self.assertEqual([(e["stage"], e["item"]) for e in metadata["errors"]],
                          [("blast", "species-search")])
         self.assertIn("skipped species-search at blast for gene alpha", stderr)
@@ -494,7 +495,7 @@ class CliRecoveryTests(unittest.TestCase):
         self.write("alpha.fa", "ACGTA", "ACGTC")
         code, rows, metadata, _ = self.cli(build(orf_fail={"ACGTA", "ACGTC"}))
         self.assertEqual(code, 1)
-        self.assertEqual({r["Gene Status"] for r in rows}, {"failed"})
+        self.assertEqual([e["Stage"] for e in self.errors()], ["orf", "orf", "orf"])
         self.assertIn("alpha", metadata["gene_timings"])
         # Two skipped fragments, then the gene-ending failure (existing format).
         self.assertEqual([e.get("status") for e in metadata["errors"]], ["skipped", "skipped", None])
