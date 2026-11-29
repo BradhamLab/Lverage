@@ -162,6 +162,24 @@ in `metadata.json`. Results are collected in memory, ordered, and written at
 the end; applicable parent fields repeat on each motif row. See the local
 BLAST database instructions above for database setup.
 
+## Viewing results (GUI)
+
+An optional read-only viewer lets you browse a finished output folder without
+touching the CSVs. Install it with `pip install -e '.[gui]'`, then run
+`lverage-gui <output-dir>` (or `python -m lverage.gui <output-dir>`). It never
+writes into the folder.
+It listens on localhost only; pass `--host HOST` to change the address (for
+example `--host 0.0.0.0` lets other machines connect and exposes the results on
+the network). If the app is started without a folder, it shows a folder-path box, which
+is likewise only reachable from localhost by default.
+
+- **Results**: a filterable table (gene, search by column, "only rows with a
+  motif"). Click a cell in a row to see its sequence logo and count matrix, and to
+  download the motif as MEME, JASPAR or TRANSFAC, or the matrix as CSV.
+- **Errors**: the contents of `errors.csv`, with gene and text filters.
+- **Run info**: completion status, gene counts, settings and the raw
+  `metadata.json`.
+
 ## Legacy Command-Line Workflow
 
 This older workflow is separate from the V2 package and CLI. The options and
