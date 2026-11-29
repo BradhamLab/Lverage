@@ -362,6 +362,7 @@ class LverageCliTests(unittest.TestCase):
         metadata = json.loads((self.root / "bundle/metadata.json").read_text())
         self.assertEqual(metadata["summary"]["genes_failed"], 1)
         self.assertEqual(metadata["summary"]["genes_completed"], 1)
+        self.assertEqual(metadata["settings"]["blast_top_n_scope"], "per-species")
 
     def test_stop_after_alignment_never_calls_jaspar(self):
         self.write_fasta("alignment.fa")

@@ -200,14 +200,14 @@ class LocalBlastSearcher(OrthologSearcherTemplate):
         filtered by description and species first, then ranked within each
         species by E-value, bit score (higher first) and accession, so one
         species with many strong hits cannot crowd out the others.
+    excluded_terms : sequence, optional
+        Case-insensitive description terms to exclude; an empty sequence disables filtering
     max_target_seqs : int, optional
         Number of target sequences BLAST reports before the per-species filter
         is applied. Defaults to the larger of ``top_n`` times the number of
         species and ``DEFAULT_MAX_TARGET_SEQS``. A species whose best hits all
         rank below this depth contributes nothing, so raise it for databases
         where one species dominates the results.
-    excluded_terms : sequence, optional
-        Case-insensitive description terms to exclude; an empty sequence disables filtering
 
     Notes
     -----
