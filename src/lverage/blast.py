@@ -3,6 +3,7 @@
 from collections.abc import Mapping, Sequence
 from io import StringIO
 import logging
+import math
 import re
 import shutil
 import subprocess
@@ -24,6 +25,21 @@ DEFAULT_EXCLUDED_TERMS = (
     "unknown",
     "partial",
 )
+# BLAST+'s own default for -max_target_seqs. The search keeps at least this
+# many targets so that species ranked below a dominant one still reach the
+# per-species top-N filter.
+DEFAULT_MAX_TARGET_SEQS = 500
+
+
+def _check_positive_int(name, value):
+    """Return ``value`` if it is a positive integer, otherwise raise ``ValueError``.
+
+    ``bool`` and non-integral numbers (including NaN and infinities) are
+    rejected; the message names the parameter and the rejected value.
+    """
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{name} must be a positive integer, got {value!r}")
+    return value
 
 
 def _resolve_executable(executable : str) -> str:
@@ -56,8 +72,13 @@ def _copy_excluded_terms(excluded_terms : Sequence[str] | None) -> list[str]:
     return list(terms)
 
 
-def _parse_blast_hits(blast_xml, query_length, species_lookup, excluded_terms,
-                      evidence_collector=None):
+def _parse_blast_alignments(blast_xml, query_length, species_lookup, excluded_terms):
+    """Parse one blastp XML result into filtered hit dictionaries.
+
+    Returns ``(raw_alignment_count, hits)``. Hits whose description contains
+    an excluded term, or whose species cannot be resolved, are dropped here,
+    before the per-species top-N cut, so they never use up a species' quota.
+    """
     blast_records = list(NCBIXML.parse(StringIO(blast_xml)))
     if len(blast_records) != 1:
         raise ValueError("BLAST output did not contain exactly one query result")
@@ -91,6 +112,7 @@ def _parse_blast_hits(blast_xml, query_length, species_lookup, excluded_terms,
                 "species_name": species[0],
                 "species_tax_id": species[1],
                 "evalue": best_hsp.expect,
+                "bit_score": getattr(best_hsp, "bits", None),
                 "identity": best_hsp.identities / best_hsp.align_length,
                 "query_coverage": (
                     best_hsp.query_end - best_hsp.query_start + 1
@@ -98,14 +120,36 @@ def _parse_blast_hits(blast_xml, query_length, species_lookup, excluded_terms,
             })
         except (AttributeError, TypeError, ValueError, ZeroDivisionError):
             LOGGER.warning("Skipping malformed BLAST hit", exc_info=True)
-    if evidence_collector is not None:
-        evidence_collector.emit(
-            "blast_search",
-            status=("no-hits" if not raw_alignments else "hits-found" if hits else "no-retained-hits"),
-            hit_count=len(raw_alignments), retained_hit_count=len(hits),
-            retrieved_count=0, skipped_count=0, error="",
-        )
-    return hits
+    return len(raw_alignments), hits
+
+
+def _parse_blast_hits(blast_xml, query_length, species_lookup, excluded_terms):
+    """Return the filtered hits of one blastp XML result, without the top-N cut."""
+    return _parse_blast_alignments(blast_xml, query_length, species_lookup, excluded_terms)[1]
+
+
+def _hit_rank(hit):
+    """Deterministic ranking key: E-value, then bit score (higher first), then accession."""
+    bit_score = hit.get("bit_score")
+    if isinstance(bit_score, bool) or not isinstance(bit_score, (int, float)) or not math.isfinite(bit_score):
+        bit_score = 0.0
+    return (hit["evalue"], -bit_score, hit.get("accession") or "", hit.get("hit_id") or "")
+
+
+def _top_n_per_species(hits, top_n):
+    """Keep at most ``top_n`` hits per species tax ID, ranked by :func:`_hit_rank`.
+
+    The kept hits are returned in :func:`_hit_rank` order across all species.
+    """
+    by_species = {}
+    for hit in hits:
+        by_species.setdefault(hit["species_tax_id"], []).append(hit)
+    kept = []
+    for species_hits in by_species.values():
+        species_hits.sort(key=_hit_rank)
+        kept.extend(species_hits[:top_n])
+    kept.sort(key=_hit_rank)
+    return kept
 
 
 def _make_ortholog(hit, sequence):
@@ -152,9 +196,25 @@ class LocalBlastSearcher(OrthologSearcherTemplate):
     evalue_threshold : float, optional
         Maximum BLAST expectation value
     top_n : int, optional
-        Maximum number of BLAST target sequences
+        Maximum number of hits retained per species (default 20). Hits are
+        filtered by description and species first, then ranked within each
+        species by E-value, bit score (higher first) and accession, so one
+        species with many strong hits cannot crowd out the others.
     excluded_terms : sequence, optional
         Case-insensitive description terms to exclude; an empty sequence disables filtering
+    max_target_seqs : int, optional
+        Number of target sequences BLAST reports before the per-species filter
+        is applied. Defaults to the larger of ``top_n`` times the number of
+        species and ``DEFAULT_MAX_TARGET_SEQS``. A species whose best hits all
+        rank below this depth contributes nothing, so raise it for databases
+        where one species dominates the results.
+
+    Notes
+    -----
+    With a single combined database, BLAST's own ``-max_target_seqs`` limit is
+    applied across all species before Lverage sees the result, so a species
+    whose hits all rank below that depth can still be cut off. Only
+    per-species databases make the per-species limit exact.
     """
 
     supports_evidence_collector = True
@@ -166,13 +226,15 @@ class LocalBlastSearcher(OrthologSearcherTemplate):
                  blastdbcmd_path="blastdbcmd",
                  evalue_threshold=1e-6,
                  top_n=20,
-                 excluded_terms=None):
+                 excluded_terms=None,
+                 max_target_seqs=None):
         if not isinstance(database_path, str) or not database_path.strip():
             raise ValueError("database_path must be a nonempty string")
         if not isinstance(evalue_threshold, (int, float)) or evalue_threshold <= 0:
             raise ValueError("evalue_threshold must be positive")
-        if isinstance(top_n, bool) or not isinstance(top_n, int) or top_n <= 0:
-            raise ValueError("top_n must be a positive integer")
+        top_n = _check_positive_int("top_n", top_n)
+        if max_target_seqs is not None:
+            max_target_seqs = _check_positive_int("max_target_seqs", max_target_seqs)
 
         self.database_path = database_path
         self.species_map = _copy_species_map(species_map)
@@ -180,6 +242,9 @@ class LocalBlastSearcher(OrthologSearcherTemplate):
         self.blastdbcmd_path = _resolve_executable(blastdbcmd_path)
         self.evalue_threshold = evalue_threshold
         self.top_n = top_n
+        if max_target_seqs is None:
+            max_target_seqs = max(top_n * len(self.species_map), DEFAULT_MAX_TARGET_SEQS)
+        self.max_target_seqs = max_target_seqs
         self.excluded_terms = _copy_excluded_terms(excluded_terms)
         self.__species_lookup = {
             species_name.casefold(): (species_name, species_tax_id)
@@ -209,7 +274,8 @@ class LocalBlastSearcher(OrthologSearcherTemplate):
         Returns
         -------
         list
-            Resolved ortholog records in BLAST result order
+            Resolved ortholog records, at most ``top_n`` per species, ordered
+            by E-value, then bit score (higher first), then accession
         """
 
         if not isinstance(sequence, str) or not sequence.strip():
@@ -222,10 +288,10 @@ class LocalBlastSearcher(OrthologSearcherTemplate):
             [
                 self.blastp_path,
                 "-db", self.database_path,
-                                "-query", "-",
+                "-query", "-",
                 "-outfmt", "5",
                 "-evalue", str(self.evalue_threshold),
-                "-max_target_seqs", str(self.top_n),
+                "-max_target_seqs", str(self.max_target_seqs),
             ],
             input=f">query\n{sequence}\n",
             capture_output=True,
@@ -233,13 +299,21 @@ class LocalBlastSearcher(OrthologSearcherTemplate):
             text=True,
         )
         orthologs = []
-        hits = _parse_blast_hits(
+        raw_count, filtered_hits = _parse_blast_alignments(
             result.stdout,
             len(sequence),
             self.__species_lookup,
             self.excluded_terms,
-            evidence_collector=evidence_collector,
         )
+        hits = _top_n_per_species(filtered_hits, self.top_n)
+        if evidence_collector is not None:
+            evidence_collector.emit(
+                "blast_search",
+                status=("no-hits" if not raw_count else "hits-found" if hits else "no-retained-hits"),
+                hit_count=raw_count, retained_hit_count=len(hits),
+                retrieved_count=0, skipped_count=0, error="",
+                top_n_per_species=self.top_n,
+            )
 
         skipped_count = 0
         retrieval_exception = None

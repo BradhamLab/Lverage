@@ -117,7 +117,7 @@ per-taxon JSON and BLAST-database files used by the adapted algorithm. The
 SQLite database can be the local JASPAR 2026 database distributed with
 pyJASPAR; it supplies exact-version PFMs, TF classes, and species taxonomy
 IDs. Other component options retain their V2 defaults: ORF minimum length
-75 nucleotides; BLAST E-value ``1e-6``, at most 20 hits, and the standard
+75 nucleotides; BLAST E-value ``1e-6``, at most 20 hits per species, and the standard
 description filters. By default, descriptions containing ``hypothetical``,
 ``unnamed``, ``uncharacterized``, ``unknown``, or ``partial`` are excluded
 case-insensitively. An ``isoform`` label alone does not exclude a protein:

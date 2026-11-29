@@ -518,7 +518,7 @@ def _metadata(args, inputs, species_path):
             "valid_pfam": args.valid_pfam or [], "jaspar_hits": args.jaspar_hits,
             "jaspar_inference_blast_evalue_threshold": args.jaspar_evalue,
             "stop_after": args.stop_after or "full-pipeline",
-            "orf_minimum_length_nt": 75, "blast_evalue": 1e-6, "blast_top_n": 20, "blast_seg": "default",
+            "orf_minimum_length_nt": 75, "blast_evalue": 1e-6, "blast_top_n": 20, "blast_top_n_scope": "per-species", "blast_seg": "default",
             "blast_description_excluded_terms": None,
         },
         "references": {

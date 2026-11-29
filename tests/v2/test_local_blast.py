@@ -98,7 +98,7 @@ class LocalBlastSearcherTests(unittest.TestCase):
         self.assertEqual(records[0].species_tax_id, 9606)
         self.assertEqual(self.mock_run.call_args_list[1].args[0], [
             "/resolved/blastp", "-db", "proteins", "-query", "-", "-outfmt", "5",
-            "-evalue", "1e-08", "-max_target_seqs", "7",
+            "-evalue", "1e-08", "-max_target_seqs", "500",
         ])
         self.assertEqual(
             self.mock_run.call_args_list[1].kwargs["input"],

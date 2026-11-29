@@ -226,6 +226,7 @@ class LverageCliTests(unittest.TestCase):
         self.assertEqual(metadata["schema_version"], 3)
         self.assertEqual(metadata["results_format"], "compact-csv")
         self.assertEqual(metadata["summary"]["genes_completed"], 1)
+        self.assertEqual(metadata["settings"]["blast_top_n_scope"], "per-species")
 
     def test_candidates_are_longest_first_and_shared_fasta_is_unique(self):
         self.write_fasta("alpha.fa")
