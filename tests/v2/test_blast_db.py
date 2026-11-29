@@ -458,7 +458,7 @@ def hit(accession, description, evalue=1e-30):
     return SimpleNamespace(
         accession=accession, hit_def=description, hit_id=f"ref|{accession}|",
         hsps=[SimpleNamespace(expect=evalue, bits=100.0, identities=80, align_length=100,
-                              query_start=1, query_end=100)],
+                              query_start=1, query_end=5)],
     )
 
 
@@ -568,19 +568,66 @@ class PerSpeciesSearchTests(unittest.TestCase):
         self.assertEqual([r.species_tax_id for r in records], [9606])
         self.assertEqual(len([c for c in self.calls if c[0].endswith("blastp")]), 2)
 
-    def test_blastp_failure_for_one_species_propagates(self):
-        searcher = self.make()
+    def _fail_blastp_for(self, *databases):
         import lverage.blast as blast_module
         run_before = blast_module.subprocess.run.side_effect
 
         def failing(command, **kwargs):
-            if command[0].endswith("blastp") and "/cache/10090/proteins" in command:
+            if command[0].endswith("blastp") and any(db in command for db in databases):
                 raise subprocess.CalledProcessError(2, command, stderr="BLAST engine error")
             return run_before(command, **kwargs)
 
         blast_module.subprocess.run.side_effect = failing
+
+    def test_blastp_failure_for_one_species_is_recorded_and_others_searched(self):
+        # Decision for #21: one species' blastp failure no longer ends the gene.
+        searcher = self.make()
+        self._fail_blastp_for("/cache/10090/proteins")
+        events = []
+        records = searcher.get_orthologs(
+            "QUERY", evidence_collector=EvidenceCollector(callback=events.append))
+        self.assertEqual([(r.accession, r.species_tax_id) for r in records], [("NP_H1", 9606)])
+        self.assertEqual(len(searcher.last_failures), 1)
+        failure = searcher.last_failures[0]
+        self.assertEqual((failure["stage_name"], failure["item"]), ("blast", "species-search"))
+        self.assertEqual((failure["species_name"], failure["species_tax_id"]), ("Mus musculus", 10090))
+        self.assertIn("BLAST engine error", failure["error"])
+        stage_failures = [e for e in events if e["event"] == "stage_failure"]
+        self.assertEqual(len(stage_failures), 1)
+        self.assertEqual(stage_failures[0]["species_tax_id"], 10090)
+        search = next(e for e in events if e["event"] == "blast_search")
+        self.assertEqual(search["retained_hit_count"], 1)
+
+    def test_blastp_failure_for_every_species_still_raises(self):
+        searcher = self.make()
+        self._fail_blastp_for("/cache/9606/proteins", "/cache/10090/proteins")
         with self.assertRaises(subprocess.CalledProcessError):
             searcher.get_orthologs("QUERY")
+        self.assertEqual(len(searcher.last_failures), 2)
+
+    def test_combined_database_blastp_failure_still_raises(self):
+        combined = LocalBlastSearcher("/cache/9606/proteins", self.species)
+        self._fail_blastp_for("/cache/9606/proteins")
+        with self.assertRaises(subprocess.CalledProcessError):
+            combined.get_orthologs("QUERY")
+
+    def test_unparsable_output_for_one_species_is_recorded(self):
+        searcher = self.make()
+        import lverage.blast as blast_module
+        parse_before = blast_module.NCBIXML.parse.side_effect
+
+        def parse(handle):
+            if handle.getvalue() == "/cache/10090/proteins":
+                return iter([])
+            return parse_before(handle)
+
+        blast_module.NCBIXML.parse.side_effect = parse
+        records = searcher.get_orthologs("QUERY")
+        self.assertEqual([r.species_tax_id for r in records], [9606])
+        failure = searcher.last_failures[0]
+        self.assertEqual(failure["exception_type"], "ValueError")
+        self.assertIn("exactly one query result", failure["error"])
+        self.assertNotIn("sequence retrieval", failure["error"])
 
     def test_missing_blastp_fails_at_construction(self):
         with patch("lverage.blast.shutil.which",

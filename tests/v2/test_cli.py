@@ -416,10 +416,9 @@ class LverageCliTests(unittest.TestCase):
         self.assertEqual(rows[0]["Motif Name"], "first")
         self.assertEqual(self.read_errors(self.root / "bundle")[0]["Stage"], "motif")
 
-    def test_later_hit_pfam_failure_preserves_prior_hit_domains_and_failed_hit(self):
-        # Every hit's Pfam scan runs before any alignment or motif search, so a
-        # failure on a later hit stops the gene before motifs are reached; the
-        # earlier hit's domain evidence is still written.
+    def test_later_hit_pfam_failure_skips_that_hit_and_searches_the_first(self):
+        # #21: a later hit's Pfam failure skips only that hit. The first hit is
+        # still aligned and searched for motifs, and the gene is partial.
         self.write_fasta("gene.fa")
         pipeline = self.matched_pipeline(StubMotifDatabase([make_motif("MA0001.1", "first")]))
         pipeline.ortholog_searcher.orthologs.append(make_ortholog("NP_2", "GGGG", "Second hit"))
@@ -427,15 +426,19 @@ class LverageCliTests(unittest.TestCase):
         with stub_identities(pipeline, return_value=0.9):
             code, _ = self.run_cli(pipeline, *self.arguments())
         rows = self.read_rows(self.root / "bundle")
-        self.assertEqual(code, 1)
+        self.assertEqual(code, 0)
         self.assertEqual(len(rows), 2)
         self.assertEqual(rows[0]["Hit Pfam Name"], "Homeobox")
-        self.assertEqual(rows[0]["Motif Name"], "")
-        self.assertEqual(pipeline.motif_database_list[0].calls, 0)
+        self.assertEqual(rows[0]["Motif Name"], "first")
+        self.assertEqual(pipeline.motif_database_list[0].calls, 1)
         self.assertEqual(rows[1]["BLAST Description"], "Second hit")
         self.assertEqual(rows[1]["Hit Pfam Name"], "")
         self.assertEqual(rows[1]["Motif Name"], "")
         self.assertEqual(self.read_errors(self.root / "bundle")[0]["BLAST Accession"], "NP_2")
+        metadata = json.loads((self.root / "bundle" / "metadata.json").read_text())
+        self.assertEqual(metadata["summary"]["genes_partial"], 1)
+        self.assertEqual([(e["stage"], e["item"], e["status"]) for e in metadata["errors"]],
+                         [("ortholog_pfam", "blast-hit", "skipped")])
 
     def test_skipped_retrieval_keeps_available_hit_details_and_separate_diagnostic(self):
         self.write_fasta("gene.fa")
@@ -444,11 +447,17 @@ class LverageCliTests(unittest.TestCase):
         with stub_identities(pipeline, return_value=0.9):
             code, _ = self.run_cli(pipeline, *self.arguments())
         rows = self.read_rows(self.root / "bundle")
-        self.assertEqual(code, 1)
+        # #21: the retrieved hit still gives a usable result, so the gene is
+        # partial (exit 0) rather than failed.
+        self.assertEqual(code, 0)
         skipped = [r for r in rows if r["BLAST Description"] == "Skipped protein [Homo sapiens]"]
         self.assertEqual(len(skipped), 1)
         self.assertEqual(skipped[0]["Hit Pfam Name"], "")
         self.assertEqual(self.read_errors(self.root / "bundle")[0]["BLAST Accession"], "NP_4")
+        metadata = json.loads((self.root / "bundle" / "metadata.json").read_text())
+        self.assertEqual(metadata["summary"]["genes_partial"], 1)
+        self.assertEqual([(e["stage"], e["item"], e["status"]) for e in metadata["errors"]],
+                         [("blast", "hit-retrieval", "skipped")])
 
     def test_cli_continues_after_gene_failure_and_finalizes_both_genes(self):
         self.write_fasta("alpha.fa")

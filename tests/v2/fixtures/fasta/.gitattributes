@@ -1,0 +1,2 @@
+# Byte-exact fixtures: BOM, CRLF and invalid UTF-8 must not be normalized.
+* -text

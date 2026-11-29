@@ -255,8 +255,62 @@ case-insensitively, in filename order. The filename stem labels results and
 must be unique ignoring case. Every FASTA record in a file is passed as an
 independent sequence fragment to the same gene run. The CLI does not assemble
 fragments, and it cannot determine from record headers whether they really
-belong to the same gene. Empty files/records and unsupported DNA symbols are
-rejected before external-tool adapters are constructed.
+belong to the same gene.
+
+Every input file is checked before any external tool runs, and all problems in
+all files are reported together (exit status 2, no output directory, no gene
+run). Each problem names the file and gives a short reason: an empty or
+whitespace-only file, a header with no sequence, no ``>`` header at all, text
+before the first header, bytes that are not UTF-8, RNA ``U``, protein letters,
+gaps (``-``, ``.``), stop symbols (``*``) or digits. A UTF-8 byte-order mark,
+CRLF or CR line endings, blank lines before the first header, lowercase bases
+and the IUPAC ambiguity symbols are accepted. Gene names that differ only in
+case are reported per file. Files whose names start with ``.`` (for example
+the ``._gene.fa`` files macOS leaves behind when copying to other file
+systems) are never read; compressed FASTA such as ``gene.fa.gz`` is not read
+either. Both are listed as warnings on standard error and in
+``metadata.json`` ``input_warnings``, or named in the error when no readable
+FASTA file is left.
+
+Skipped items and partial genes
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Up to and including alignment, one failing item no longer ends its gene. The
+item is skipped and the next one is tried:
+
+* a sequence fragment whose ORF search fails (if every fragment fails, the
+  gene fails);
+* a candidate ORF whose query Pfam scan fails (the next longest ORF is tried);
+* a BLAST hit whose complete sequence cannot be retrieved or whose record
+  cannot be built, and, with per-species databases, a species whose blastp
+  run fails (the other species are still searched; if every species fails,
+  the gene fails);
+* a BLAST hit whose Pfam scan fails;
+* a domain pair whose alignment fails or returns an identity that is not a
+  finite ratio from 0 to 1, or whose domain bounds are invalid.
+
+Each skipped item is listed as a row in ``errors.csv`` with its stage and
+whatever identifying context is available (ORF ID, BLAST hit, Pfam names; a
+skipped sequence fragment's number is prefixed to the error), as an entry with
+``"status": "skipped"`` in ``metadata.json`` ``errors``, and as a
+``lverage: skipped ...`` line on standard error. ``results.csv`` keeps only
+the evidence that was produced. A gene with skipped items is **partial** when
+it still produced a usable result, meaning at least one domain pair at or
+above the identity threshold; it counts in ``summary.genes_partial`` as well
+as in ``genes_completed`` or ``genes_intentionally_stopped``. Otherwise it is
+**failed**, because a skipped item may explain the missing result: it counts
+in ``genes_failed``, gets a ``"status": "failed"`` entry in ``errors`` and the
+run exits
+1. Motif-database failures, and failures of the whole ortholog search, still
+end the gene as before. Values in BLAST, Pfam and JASPAR output that are NaN,
+infinite or out of range (an E-value below zero, an identity or coverage
+outside 0 to 1, a fractional or non-numeric domain coordinate) mark that hit,
+domain or prediction as malformed: it is skipped with a logged warning.
+
+``metadata.json`` ``gene_timings`` records, per gene, the wall-clock seconds
+spent in each stage's tool calls (``orf``, ``query_pfam``, ``blast``,
+``ortholog_pfam``, ``alignment``; ``null`` if the stage was not reached) and
+the ``total`` for the gene.
 
 ``results.csv`` is a comma-separated UTF-8 table with exactly ten columns,
 in this order:
@@ -362,9 +416,10 @@ the wider grouped CSV layout.
 runs (``null`` with a combined database), and ``references.blast_databases``
 describes the BLAST database layout, cache directory and per-species
 manifests; ``references.blast_database_prefix`` is ``null`` in per-species
-mode.
-Fields containing commas, quotation marks, or
-line breaks follow standard CSV quoting rules.
+mode. ``summary.genes_partial``, ``input_warnings`` and ``gene_timings`` were
+added, and skipped items appear in ``errors`` with ``status`` and ``item``
+fields; each skipped item is also a row in ``errors.csv``. Fields containing
+commas, quotation marks, or line breaks follow standard CSV quoting rules.
 
 ``metadata.json`` records run timestamps, settings, input paths/checksums,
 sequence-ID conventions, known tool versions (unknown versions are reported as
@@ -380,10 +435,17 @@ final CSV or FASTA files.
 
 Use ``--stop-after alignment`` for pre-JASPAR validation. This intentional stop
 does not call JASPAR and does not require the JASPAR options or data; it is not
-a failure. Exit status ``0`` means completed or
-intentionally stopped, including biological no-hits; ``2`` means preflight
-validation failure; ``1`` means one or more execution failures despite
-preserved partial results. Diagnostics go to standard error.
+a failure. Exit status ``0`` means every gene completed, stopped
+intentionally, ended in a biological no-hit or was partial; ``2`` means
+preflight validation failure (including an invalid numeric option such as
+``--identity-threshold nan``); ``1`` means at least one gene failed, with
+partial results preserved. Diagnostics go to standard error.
+
+Numeric options and parameters are checked in the CLI and again in each
+module: NaN, infinity, out-of-range values and wrong types (including
+``True``/``False`` and floats where an integer is required) are rejected with
+an error that names the parameter and the rejected value. In the Python API
+every such value raises ``ValueError``.
 
 FASTA format
 ------------

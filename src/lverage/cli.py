@@ -5,13 +5,16 @@ import csv
 from datetime import datetime, timezone
 import hashlib
 import importlib.metadata
+from io import StringIO
 import json
-import math
 import os
 from pathlib import Path
 import re
 import shutil
 import sys
+import time
+
+from ._validation import require_integer, require_real
 
 
 CACHE_ENV_VAR = "LVERAGE_CACHE_DIR"
@@ -41,34 +44,37 @@ def _require_external_path(path, description):
         )
 
 
-def _positive_float(value):
-    try:
-        parsed = float(value)
-    except ValueError as error:
-        raise argparse.ArgumentTypeError("must be a number") from error
-    if not math.isfinite(parsed) or parsed <= 0:
-        raise argparse.ArgumentTypeError("must be greater than zero")
-    return parsed
+def _argument_type(converter, validator):
+    """Build an argparse type that parses with ``converter`` then validates.
+
+    The module-layer validator from :mod:`lverage._validation` is reused so
+    the CLI and the library enforce identical rules; argparse turns the
+    resulting ``ArgumentTypeError`` into exit code 2.
+    """
+
+    def parse(value):
+        try:
+            parsed = converter(value)
+        except ValueError as error:
+            kind = "an integer" if converter is int else "a number"
+            raise argparse.ArgumentTypeError(f"value must be {kind}, got {value!r}") from error
+        try:
+            return validator(parsed)
+        except ValueError as error:
+            raise argparse.ArgumentTypeError(str(error)) from error
+
+    return parse
 
 
-def _identity_ratio(value):
-    try:
-        parsed = float(value)
-    except ValueError as error:
-        raise argparse.ArgumentTypeError("must be a number") from error
-    if not math.isfinite(parsed) or not 0 <= parsed <= 1:
-        raise argparse.ArgumentTypeError("must be between zero and one")
-    return parsed
-
-
-def _positive_int(value):
-    try:
-        parsed = int(value)
-    except ValueError as error:
-        raise argparse.ArgumentTypeError("must be an integer") from error
-    if parsed <= 0:
-        raise argparse.ArgumentTypeError("must be greater than zero")
-    return parsed
+_positive_float = _argument_type(
+    float, lambda value: require_real(value, "value", minimum=0, min_inclusive=False),
+)
+_identity_ratio = _argument_type(
+    float, lambda value: require_real(value, "value", minimum=0, maximum=1),
+)
+_positive_int = _argument_type(
+    int, lambda value: require_integer(value, "value", minimum=1),
+)
 
 
 def build_parser():
@@ -84,9 +90,12 @@ def build_parser():
             "errors.csv holds execution diagnostics. Every row "
             "repeats its applicable supporting fields; blank cells mean "
             "unavailable or not reached. --stop-after alignment "
-            "is an intentional pre-JASPAR stop. Exit 0 means completed or intentionally "
-            "stopped (including biological no-hits), 2 is preflight failure, and 1 "
-            "means one or more execution failures with partial evidence preserved. "
+            "is an intentional pre-JASPAR stop. A failing fragment, ORF, BLAST hit, "
+            "species search or domain pair is skipped and listed; a gene that still "
+            "produced a usable result is 'partial'. Exit 0 means every gene completed, "
+            "stopped intentionally, ended in a biological no-hit or was partial; 2 is "
+            "preflight failure; 1 means at least one gene failed, with partial evidence "
+            "preserved. "
             "Without --blast-db, one BLAST database per species in --species-map is "
             "built from its NCBI RefSeq reference proteome and cached before any gene "
             "runs; run 'lverage build-blast-db --help' to fill the cache in advance "
@@ -147,25 +156,99 @@ def _read_species_map(path):
     return mapping
 
 
-def _read_fasta(path):
+PROTEIN_ONLY_LETTERS = frozenset("EFILPQZJOX")
+COMPRESSED_SUFFIXES = (".gz", ".bz2", ".xz", ".zip", ".zst")
+MAX_PROBLEMS_PER_FILE = 5
+
+
+def _describe_symbols(symbols):
+    return " ".join(repr(symbol) for symbol in sorted(symbols))
+
+
+def _record_problem(index, record_id, sequence):
+    """Describe why one parsed record is not acceptable DNA, or return None."""
+    label = f"record {index} ({record_id or 'no ID'})"
+    if not sequence:
+        return f"{label} has a header but no sequence"
+    invalid = set(sequence.upper()) - DNA_ALPHABET
+    if not invalid:
+        return None
+    if invalid == {"U"}:
+        return f"{label} contains RNA base 'U'; convert U to T (Lverage reads DNA)"
+    hints = []
+    if invalid & PROTEIN_ONLY_LETTERS:
+        hints.append("looks like a protein sequence; Lverage needs the gene's nucleotide DNA")
+    if invalid & set("-.*"):
+        hints.append("gaps ('-', '.') and stop symbols ('*') are not allowed")
+    if any(symbol.isdigit() for symbol in invalid):
+        hints.append("digits are not allowed (remove position numbers)")
+    detail = f"; {'; '.join(hints)}" if hints else ""
+    return f"{label} has invalid DNA symbols {_describe_symbols(invalid)}{detail}"
+
+
+def _fasta_problems(path):
+    """Return ``(fragments, problems)`` for one candidate FASTA file.
+
+    Accepted: a UTF-8 byte-order mark (stripped), CRLF or CR line endings
+    (normalized), blank lines before the first header, lowercase bases, and
+    the IUPAC symbols in ``DNA_ALPHABET``. Everything else is reported as a
+    problem; the whole file is checked so every problem is listed at once.
+    """
     from Bio import SeqIO
+
     try:
-        with path.open(encoding="utf-8") as handle:
-            records = list(SeqIO.parse(handle, "fasta"))
-    except Exception as error:
-        raise InputValidationError(f"cannot parse FASTA {path}: {error}") from error
+        raw = path.read_bytes()
+    except OSError as error:
+        return [], [f"cannot read file: {error.strerror or error}"]
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError as error:
+        return [], [f"not UTF-8 text (undecodable byte at offset {error.start}); "
+                    "is it compressed or binary?"]
+    lines = text.splitlines()
+    first = next((number for number, line in enumerate(lines) if line.strip()), None)
+    if first is None:
+        return [], ["file is empty"]
+    if not lines[first].startswith(">"):
+        if not any(line.startswith(">") for line in lines):
+            return [], ["no '>' header line found; this is not FASTA"]
+        preview = lines[first].strip()
+        preview = preview if len(preview) <= 40 else preview[:37] + "..."
+        return [], [f"text before the first '>' header (line {first + 1}: {preview!r})"]
+
+    try:
+        records = list(SeqIO.parse(StringIO("\n".join(lines[first:]) + "\n"), "fasta"))
+    except ValueError as error:
+        return [], [f"cannot parse FASTA: {str(error).splitlines()[0]}"]
     if not records:
-        raise InputValidationError(f"FASTA file contains no records: {path}")
-    fragments = []
+        return [], ["file contains no FASTA records"]
+
+    fragments, problems = [], []
     for index, record in enumerate(records, 1):
         sequence = str(record.seq)
-        if not sequence:
-            raise InputValidationError(f"empty FASTA record {index} in {path}")
-        invalid = sorted(set(sequence.upper()) - DNA_ALPHABET)
-        if invalid:
-            raise InputValidationError(f"invalid DNA symbols in FASTA record {index} of {path}: {''.join(invalid)}")
-        fragments.append(sequence)
+        problem = _record_problem(index, record.id, sequence)
+        if problem:
+            problems.append(problem)
+        else:
+            fragments.append(sequence)
+    if len(problems) > MAX_PROBLEMS_PER_FILE:
+        hidden = len(problems) - MAX_PROBLEMS_PER_FILE
+        problems = problems[:MAX_PROBLEMS_PER_FILE] + [f"... and {hidden} more record problem(s)"]
+    return fragments, problems
+
+
+def _read_fasta(path):
+    """Return the DNA fragments of one FASTA file or raise ``InputValidationError``."""
+    fragments, problems = _fasta_problems(path)
+    if problems:
+        raise InputValidationError(f"invalid FASTA {path}: " + "; ".join(problems))
     return fragments
+
+
+def _is_compressed_fasta(item):
+    name = item.name.casefold()
+    return any(name.endswith(fasta + compressed)
+               for fasta in FASTA_SUFFIXES for compressed in COMPRESSED_SUFFIXES)
 
 
 def _sha256(path):
@@ -176,24 +259,80 @@ def _sha256(path):
     return digest.hexdigest()
 
 
-def _validate_inputs(args):
+def _validate_inputs(args, warnings=None):
+    """Validate every input before any output is created.
+
+    All FASTA problems across all files are collected and raised together in
+    one ``InputValidationError``. Non-fatal notices (such as ignored hidden
+    or compressed FASTA files) are appended to ``warnings`` when a list is
+    given.
+    """
     input_dir = Path(args.input_dir)
     if not input_dir.is_dir():
         raise InputValidationError(f"input directory does not exist: {input_dir}")
-    fasta_files = sorted(
-        (item for item in input_dir.iterdir() if item.is_file() and item.suffix.casefold() in FASTA_SUFFIXES),
+    entries = sorted(
+        (item for item in input_dir.iterdir() if item.is_file()),
         key=lambda item: (item.name.casefold(), item.name),
     )
+    # Hidden files (such as the "._gene.fa" metadata files macOS leaves behind
+    # when copying to non-Apple file systems or into tar archives) are never
+    # inputs. Only hidden files that look like FASTA are reported, so routine
+    # files such as .DS_Store stay quiet like any other non-FASTA file.
+    hidden = [
+        item.name for item in entries
+        if item.name.startswith(".")
+        and (item.suffix.casefold() in FASTA_SUFFIXES or _is_compressed_fasta(item))
+    ]
+    entries = [item for item in entries if not item.name.startswith(".")]
+    fasta_files = [item for item in entries if item.suffix.casefold() in FASTA_SUFFIXES]
+    compressed = [item.name for item in entries if _is_compressed_fasta(item)]
     if not fasta_files:
-        raise InputValidationError(f"no .fa, .fasta, or .fna files found in {input_dir}")
-    identifiers = set()
+        detail = ""
+        if compressed:
+            detail += ("; compressed FASTA files are not read, decompress them first: "
+                       + ", ".join(compressed))
+        if hidden:
+            detail += "; hidden files are not read: " + ", ".join(hidden)
+        raise InputValidationError(
+            f"no .fa, .fasta, or .fna files found in {input_dir}{detail}"
+        )
+    if hidden and warnings is not None:
+        warnings.append(
+            "ignored hidden file(s) (names starting with '.'): " + ", ".join(hidden)
+        )
+    if compressed and warnings is not None:
+        warnings.append(
+            "ignored compressed FASTA file(s) (decompress to include them): "
+            + ", ".join(compressed)
+        )
+
+    problems_by_file = {}
+    first_path_by_gene = {}
     inputs = []
     for fasta_path in fasta_files:
         gene = fasta_path.stem
-        if gene.casefold() in identifiers:
-            raise InputValidationError(f"duplicate gene identifier from filename stem: {gene}")
-        identifiers.add(gene.casefold())
-        inputs.append({"gene": gene, "path": str(fasta_path), "fragments": _read_fasta(fasta_path), "sha256": _sha256(fasta_path)})
+        problems = []
+        previous = first_path_by_gene.get(gene.casefold())
+        if previous is not None:
+            problems.append(
+                f"gene identifier {gene!r} duplicates {previous.stem!r} from "
+                f"{previous.name} (filename stems must be unique ignoring case)"
+            )
+        else:
+            first_path_by_gene[gene.casefold()] = fasta_path
+        fragments, fasta_problems = _fasta_problems(fasta_path)
+        problems.extend(fasta_problems)
+        if problems:
+            problems_by_file[fasta_path] = problems
+            continue
+        inputs.append({"gene": gene, "path": str(fasta_path), "fragments": fragments,
+                       "sha256": _sha256(fasta_path)})
+    if problems_by_file:
+        lines = [f"{len(problems_by_file)} of {len(fasta_files)} input FASTA file(s) are invalid; "
+                 "no gene was run:"]
+        for path, problems in problems_by_file.items():
+            lines.append(f"  {path.name}: " + "; ".join(problems))
+        raise InputValidationError("\n".join(lines))
     species_path = Path(args.species_map)
     species_map = _read_species_map(species_path)
     pfam_dir = Path(args.pfam_db)
@@ -480,7 +619,9 @@ def _error_rows(events, sequence_ids):
             "Query Pfam Name": query_domain.name if query_domain is not None else "",
             "Hit Pfam Name": hit_domain.name if hit_domain is not None else "",
             "Attempted Identifier": event.get("attempted_identifier", ""),
-            "Error": _redact_error(event["error"]),
+            "Error": _redact_error(
+                f"fragment {event['fragment_index']}: {event['error']}"
+                if event.get("fragment_index") is not None else event["error"]),
         }
 
 
@@ -574,7 +715,8 @@ def _blast_database_references(args, species_map, blast_databases):
     }
 
 
-def _metadata(args, inputs, species_path, species_map=None, blast_databases=None):
+def _metadata(args, inputs, species_path, species_map=None, blast_databases=None,
+              input_warnings=None):
     blast_databases = blast_databases or {"mode": "combined", "cache_dir": None, "databases": {}}
     try:
         package_version = importlib.metadata.version("lverage")
@@ -585,8 +727,11 @@ def _metadata(args, inputs, species_path, species_map=None, blast_databases=None
         "results_format": "compact-csv",
         "started_at": _timestamp(), "updated_at": _timestamp(), "finished_at": None,
         "completion": "in-progress", "current_gene": None, "current_stage": "preflight-complete",
-        "summary": {"genes_total": len(inputs), "genes_completed": 0, "genes_failed": 0, "genes_intentionally_stopped": 0},
+        "summary": {"genes_total": len(inputs), "genes_completed": 0, "genes_failed": 0,
+                    "genes_intentionally_stopped": 0, "genes_partial": 0},
         "errors": [],
+        "input_warnings": list(input_warnings or []),
+        "gene_timings": {},
         "tools": {
             "lverage": {"version": package_version},
             "blastp": {"configured_executable": args.blastp, "resolved_executable": shutil.which(args.blastp), "version": "unknown"},
@@ -724,14 +869,29 @@ def build_blast_db_main(argv):
     return 0
 
 
+def _record_skipped_items(metadata, gene, pipeline):
+    """Copy each item the pipeline skipped into metadata errors and stderr."""
+    for failure in getattr(pipeline, "stage_failures", None) or []:
+        stage = failure.get("stage_name", "")
+        item = failure.get("item", "item")
+        error = _redact_error(failure.get("error", ""))
+        metadata["errors"].append({
+            "gene": gene, "stage": stage, "status": "skipped", "item": item, "error": error,
+        })
+        print(f"lverage: skipped {item} at {stage} for gene {gene}: {error}", file=sys.stderr)
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv and argv[0] == "build-blast-db":
         return build_blast_db_main(argv[1:])
     parser = build_parser()
     args = parser.parse_args(argv)
+    input_warnings = []
     try:
-        inputs, species_map, species_path = _validate_inputs(args)
+        inputs, species_map, species_path = _validate_inputs(args, input_warnings)
+        for warning in input_warnings:
+            print(f"lverage: warning: {warning}", file=sys.stderr)
         blast_databases = _prepare_blast_databases(
             args, species_map, species_path,
             progress=lambda message: print(f"lverage: {message}", file=sys.stderr),
@@ -747,7 +907,8 @@ def main(argv=None):
         print(f"lverage: could not create output directory: {_redact_error(error)}", file=sys.stderr)
         return 2
 
-    metadata = _metadata(args, inputs, species_path, species_map, blast_databases)
+    metadata = _metadata(args, inputs, species_path, species_map, blast_databases,
+                         input_warnings)
     bundle = _Bundle(output_dir, metadata)
     failures = 0
     try:
@@ -787,34 +948,36 @@ def main(argv=None):
         gene = item["gene"]
         bundle.add_event(gene, {"event": "gene_start", "stage": "input", "status": "in-progress", "error": ""})
         collector = EvidenceCollector(callback=lambda event, gene=gene: bundle.add_event(gene, event))
+        started = time.perf_counter()
         try:
             pipeline.run(item["fragments"], evidence_collector=collector, stop_after=args.stop_after)
             status = pipeline.lverage_code.name
+            run_status = getattr(pipeline, "run_status", "ok")
+            _record_skipped_items(metadata, gene, pipeline)
             for event in _stage_completion_events(status, collector.stage):
                 bundle.add_event(gene, event)
-            retrieval_failures = [
-                event for event in collector.events
-                if event.get("event") == "ortholog_retrieval"
-                and event.get("status") == "skipped"
-            ]
-            if retrieval_failures:
+            if run_status == "failed":
+                # Items were skipped and nothing usable was produced.
                 failures += 1
                 metadata["summary"]["genes_failed"] = failures
+                detail = next((event.get("detail", "") for event in reversed(collector.events)
+                               if event.get("event") == "gene_outcome"), "")
                 metadata["errors"].append({
-                    "gene": gene, "stage": "blast",
-                    "error": f"{len(retrieval_failures)} BLAST hit(s) could not be retrieved",
+                    "gene": gene, "stage": collector.stage, "status": "failed",
+                    "error": _redact_error(detail or "no usable result after skipped items"),
                 })
-                print(
-                    f"lverage: {len(retrieval_failures)} BLAST hit(s) could not be retrieved for gene {gene}",
-                    file=sys.stderr,
-                )
-            if status == "STOPPED_AFTER_ALIGNMENT":
-                metadata["summary"]["genes_intentionally_stopped"] += 1
-            elif not retrieval_failures:
-                metadata["summary"]["genes_completed"] += 1
+                print(f"lverage: gene {gene} failed: {detail}", file=sys.stderr)
+            else:
+                if run_status == "partial":
+                    metadata["summary"]["genes_partial"] += 1
+                if status == "STOPPED_AFTER_ALIGNMENT":
+                    metadata["summary"]["genes_intentionally_stopped"] += 1
+                else:
+                    metadata["summary"]["genes_completed"] += 1
             if not any(event["event"] == "gene_outcome" for event in collector.events):
                 bundle.add_event(gene, {"event": "gene_outcome", "stage": collector.stage, "status": status, "error": ""})
         except Exception as error:
+            _record_skipped_items(metadata, gene, pipeline)
             failures += 1
             safe_error = _redact_error(error)
             metadata["errors"].append({"gene": gene, "stage": collector.stage, "error": safe_error})
@@ -839,6 +1002,10 @@ def main(argv=None):
             for stage in stages[last_index + 1:]:
                 bundle.add_event(gene, {"event": "stage_status", "stage": stage, "status": "not-reached", "detail": "execution failed in upstream stage"})
             print(f"lverage: execution failed for gene {gene} at {collector.stage}: {safe_error}", file=sys.stderr)
+        durations = getattr(pipeline, "stage_durations", None)
+        timings = dict(durations) if isinstance(durations, dict) else {}
+        timings["total"] = time.perf_counter() - started
+        metadata["gene_timings"][gene] = timings
         metadata_factory = getattr(jaspar_database, "configuration_metadata", None)
         if callable(metadata_factory):
             metadata["tools"]["jaspar"] = metadata_factory()

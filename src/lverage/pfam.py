@@ -1,6 +1,8 @@
 """Pfam-based domain scanners."""
 
 import logging
+import math
+from numbers import Integral, Real
 import os
 import shutil
 import subprocess
@@ -9,6 +11,7 @@ import time
 
 import requests
 
+from ._validation import require_integer, require_real
 from .domain_scanner import DomainRecord, DomainScannerTemplate
 
 
@@ -33,20 +36,44 @@ def _validate_sequence(sequence : str) -> None:
         raise ValueError("sequence must be a nonempty string")
 
 
+def _parse_coordinate(value, name) -> int:
+    """Parse a one-based PfamScan coordinate without silent truncation.
+
+    Integers and decimal-digit strings are accepted, as are integral finite
+    floats (``12.0``). ``bool``, fractional, NaN, and infinite values are
+    rejected with ``ValueError`` so the caller can skip the domain.
+    """
+
+    if isinstance(value, bool):
+        raise ValueError(f"PfamScan {name} must be an integer, got {value!r}")
+    if isinstance(value, Integral):
+        return int(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if not text.isdecimal():
+            raise ValueError(f"PfamScan {name} must be an integer, got {value!r}")
+        return int(text)
+    if isinstance(value, Real) and math.isfinite(value) and float(value).is_integer():
+        return int(value)
+    raise ValueError(f"PfamScan {name} must be an integer, got {value!r}")
+
+
 def _make_domain(result) -> DomainRecord:
     try:
         name = result["name"]
         accession = result["acc"]
-        start = int(result["env"]["from"]) - 1
-        end = int(result["env"]["to"])
+        start = _parse_coordinate(result["env"]["from"], "env.from") - 1
+        end = _parse_coordinate(result["env"]["to"], "env.to")
     except (KeyError, TypeError, ValueError) as error:
-        raise ValueError("invalid PfamScan domain result") from error
+        raise ValueError(f"invalid PfamScan domain result: {error}") from error
     if not isinstance(name, str) or not name:
         raise ValueError("invalid PfamScan domain name")
     if not isinstance(accession, str) or not accession:
         raise ValueError("invalid PfamScan domain accession")
     if start < 0 or end <= start:
-        raise ValueError("invalid PfamScan domain coordinates")
+        raise ValueError(
+            f"invalid PfamScan domain coordinates: from={start + 1!r}, to={end!r}"
+        )
     return DomainRecord(name, accession, start, end)
 
 
@@ -77,8 +104,8 @@ def _parse_local_results(output) -> list[DomainRecord]:
                 "acc": fields[5],
                 "env": {"from": fields[3], "to": fields[4]},
             }))
-        except ValueError:
-            LOGGER.warning("Skipping malformed local PfamScan result: %s", line)
+        except ValueError as error:
+            LOGGER.warning("Skipping malformed local PfamScan result (%s): %s", error, line)
     return domains
 
 
@@ -150,11 +177,19 @@ class OnlinePfamScanner(DomainScannerTemplate):
     email : str
         Contact email supplied to the service
     try_count : int, optional
-        Maximum number of status requests
+        Maximum number of status requests; a positive integer
     time_interval : float, optional
-        Seconds to wait between status requests
+        Seconds to wait between status requests; a finite real number of
+        zero or more
     request_timeout_seconds : float, optional
-        Maximum duration of each HTTP request
+        Maximum duration of each HTTP request; a finite real number greater
+        than zero
+
+    Raises
+    ------
+    ValueError
+        The email is invalid, or a numeric parameter is the wrong type
+        (including ``bool``), NaN, infinite, or out of range
     """
 
     def __init__(self,
@@ -164,12 +199,12 @@ class OnlinePfamScanner(DomainScannerTemplate):
                  request_timeout_seconds=30):
         if not isinstance(email, str) or not email.strip() or "@" not in email:
             raise ValueError("email must be a nonempty email address")
-        if isinstance(try_count, bool) or not isinstance(try_count, int) or try_count <= 0:
-            raise ValueError("try_count must be a positive integer")
-        if not isinstance(time_interval, (int, float)) or time_interval < 0:
-            raise ValueError("time_interval must be nonnegative")
-        if not isinstance(request_timeout_seconds, (int, float)) or request_timeout_seconds <= 0:
-            raise ValueError("request_timeout_seconds must be positive")
+        try_count = require_integer(try_count, "try_count", minimum=1)
+        time_interval = require_real(time_interval, "time_interval", minimum=0)
+        request_timeout_seconds = require_real(
+            request_timeout_seconds, "request_timeout_seconds",
+            minimum=0, min_inclusive=False,
+        )
 
         self.email = email
         self.try_count = try_count

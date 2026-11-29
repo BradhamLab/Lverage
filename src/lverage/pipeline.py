@@ -1,10 +1,11 @@
 """Core orchestration for motif inference."""
 
+from contextlib import contextmanager
 from enum import Enum
 import logging
-import math
-from numbers import Real
+import time
 
+from ._validation import is_finite_real, require_real
 from .alignment import AlignmentTemplate, BiopythonGlobalAlignment
 from .domain_scanner import DomainRecord
 from .domain_scanner import DomainScannerTemplate
@@ -15,6 +16,7 @@ from .records import LverageRecord
 
 
 LOGGER = logging.getLogger(__name__)
+TIMED_STAGES = ("orf", "query_pfam", "blast", "ortholog_pfam", "alignment")
 
 
 class LverageCode(Enum):
@@ -66,9 +68,30 @@ class Lverage:
     valid_pfam_list : list, optional
         Accepted PFAM accessions; an empty list accepts every detected domain
     dbd_identity_thresh : float, optional
-        Minimum domain identity ratio from zero to one
+        Minimum domain identity ratio; a finite real number from zero to one
+        inclusive. ``bool``, NaN and wrong types raise ``ValueError``.
     alignment_component : AlignmentTemplate, optional
         Component that calculates ordered query-to-ortholog domain identities
+
+    Attributes
+    ----------
+    lverage_code : LverageCode
+        Biological outcome code for the most recent run
+    run_status : {"ok", "partial", "failed"}
+        ``"ok"`` when nothing was skipped. When at least one item (a sequence
+        fragment, ORF, BLAST hit or species search, ortholog domain scan or
+        domain pair) failed and was skipped, ``"partial"`` if the run still
+        produced a usable result (at least one domain pair at or above
+        ``dbd_identity_thresh``), otherwise ``"failed"``, because a skipped
+        item may explain the missing result.
+    stage_failures : list of dict
+        Items skipped in the most recent run. Each has ``stage_name``,
+        ``item``, ``error``, ``exception_type`` (when known) and the
+        identifying context that was available.
+    stage_durations : dict
+        Wall-clock seconds per stage (``orf``, ``query_pfam``, ``blast``,
+        ``ortholog_pfam``, ``alignment``) summed over that stage's component
+        calls in the most recent run; ``None`` for a stage not reached.
     """
 
     lverage_code_info = {
@@ -105,6 +128,9 @@ class Lverage:
         self.valid_pfam_list = valid_pfam_list.copy() if isinstance(valid_pfam_list, list) else valid_pfam_list
         self.dbd_identity_thresh = dbd_identity_thresh
         self.lverage_code = LverageCode.NOT_SET
+        self.run_status = "ok"
+        self.stage_failures = []
+        self.stage_durations = dict.fromkeys(TIMED_STAGES)
 
         self.validate_arguments()
 
@@ -132,10 +158,53 @@ class Lverage:
         if any(not isinstance(accession, str) for accession in self.valid_pfam_list):
             raise TypeError("valid_pfam_list must contain only strings")
 
-        if isinstance(self.dbd_identity_thresh, bool) or not isinstance(self.dbd_identity_thresh, (int, float)):
-            raise TypeError("dbd_identity_thresh must be a number")
-        if self.dbd_identity_thresh < 0 or self.dbd_identity_thresh > 1:
-            raise ValueError("dbd_identity_thresh must be between zero and one")
+        # NaN would make every ``identity >= threshold`` comparison false,
+        # silently rejecting every domain pair, so it is refused here.
+        self.dbd_identity_thresh = require_real(
+            self.dbd_identity_thresh, "dbd_identity_thresh", minimum=0, maximum=1,
+        )
+
+    @contextmanager
+    def _timed(self, stage):
+        """Add the wall-clock time of the enclosed block to ``stage``."""
+        started = time.perf_counter()
+        try:
+            yield
+        finally:
+            elapsed = time.perf_counter() - started
+            self.stage_durations[stage] = (self.stage_durations[stage] or 0.0) + elapsed
+
+    def _record_stage_failure(self, evidence_collector, stage_name, item, error, **context):
+        """Record one skipped item and let the run continue with the next one."""
+        message = str(error) or type(error).__name__
+        LOGGER.warning("Skipping one %s item after a failure; continuing: %s",
+                       stage_name, message)
+        failure = {"stage_name": stage_name, "item": item, "error": message,
+                   "exception_type": type(error).__name__, **context}
+        self.stage_failures.append(failure)
+        if evidence_collector is not None:
+            evidence_collector.set_stage(stage_name)
+            evidence_collector.emit("stage_failure", status="failed", **failure)
+
+    def _finish(self, evidence_collector, status, detail, *, usable=False):
+        """Set ``run_status`` and report the gene outcome.
+
+        ``status``/``detail`` describe the outcome when nothing was skipped;
+        ``status=None`` emits no outcome event in that case (a success).
+        """
+        skipped = len(self.stage_failures)
+        if skipped:
+            detail = detail or status or "completed"
+            self.run_status = "partial" if usable else "failed"
+            if self.run_status == "partial":
+                status, detail = "partial", f"{detail}; {skipped} item(s) skipped after failures"
+            else:
+                status = "failed"
+                detail = f"{detail}; {skipped} item(s) skipped after failures may explain it"
+        else:
+            self.run_status = "ok"
+        if evidence_collector is not None and status is not None:
+            evidence_collector.emit("gene_outcome", status=status, detail=detail, error="")
 
     def _select_query_orf(self, tf_sequences):
         return self._select_orf_from_candidates(self._get_sorted_orfs(tf_sequences))
@@ -143,8 +212,19 @@ class Lverage:
     def _get_sorted_orfs(self, tf_sequences, evidence_collector=None):
         orf_list = []
         seen_orfs = set()
-        for sequence in tf_sequences:
-            for orf in self.orf_searcher.get_orfs(sequence):
+        errors = []
+        for fragment_index, sequence in enumerate(tf_sequences, start=1):
+            try:
+                with self._timed("orf"):
+                    sequence_orfs = list(self.orf_searcher.get_orfs(sequence))
+            except Exception as error:
+                errors.append(error)
+                self._record_stage_failure(
+                    evidence_collector, "orf", "sequence-fragment", error,
+                    fragment_index=fragment_index,
+                )
+                continue
+            for orf in sequence_orfs:
                 if orf in seen_orfs:
                     continue
                 seen_orfs.add(orf)
@@ -155,6 +235,9 @@ class Lverage:
                         orf_index=len(orf_list), status="candidate", error="",
                     )
 
+        if errors and len(errors) == len(tf_sequences):
+            # Every fragment failed: nothing usable, so the gene fails.
+            raise errors[0]
         orf_list.sort(key=len, reverse=True)
         return orf_list
 
@@ -164,7 +247,15 @@ class Lverage:
                 evidence_collector.emit(
                     "stage_attempt", stage_name="query_pfam", orf_sequence=orf,
                 )
-            domains = self.domain_scanner.get_domains(orf)
+            try:
+                with self._timed("query_pfam"):
+                    domains = list(self.domain_scanner.get_domains(orf))
+            except Exception as error:
+                self._record_stage_failure(
+                    evidence_collector, "query_pfam", "orf", error,
+                    orf_sequence=orf, orf_index=orf_index,
+                )
+                continue
             detected_domains = list(domains)
             if self.valid_pfam_list:
                 domains = [
@@ -240,13 +331,16 @@ class Lverage:
             raise ValueError("domain records must provide start and end bounds") from error
 
         if not isinstance(sequence, str):
-            raise ValueError("domain sequences must be strings")
+            raise ValueError(f"domain sequences must be strings, got {type(sequence).__name__}")
         if isinstance(start, bool) or isinstance(end, bool):
-            raise ValueError("domain bounds must be integers")
+            raise ValueError(f"domain bounds must be integers, got start={start!r}, end={end!r}")
         if not isinstance(start, int) or not isinstance(end, int):
-            raise ValueError("domain bounds must be integers")
+            raise ValueError(f"domain bounds must be integers, got start={start!r}, end={end!r}")
         if start < 0 or end > len(sequence) or start >= end:
-            raise ValueError("domain bounds must define a nonempty slice within the sequence")
+            raise ValueError(
+                "domain bounds must define a nonempty slice within the sequence, "
+                f"got start={start!r}, end={end!r} for length {len(sequence)}"
+            )
         return sequence[start:end]
 
     def run(self, tf_sequence : str | list[str], *, evidence_collector=None,
@@ -280,11 +374,27 @@ class Lverage:
             The input is empty, contains an empty sequence, or ``stop_after``
             is neither ``None`` nor ``'alignment'``
         Exception
-            An exception raised by an injected pipeline component or evidence
-            collector; such exceptions are propagated to the caller
+            An exception from a component when nothing usable is left (every
+            sequence fragment's ORF search failed, or the ortholog search
+            itself failed), any motif-database exception, or an evidence
+            collector exception; these propagate to the caller
+
+        Notes
+        -----
+        Failures up to alignment are per item and do not end the run: a
+        failed ORF search on one fragment, a failed query-domain scan on one
+        candidate ORF, a skipped BLAST hit or species search (reported by the
+        ortholog searcher's ``last_failures``), a failed ortholog-domain scan,
+        and a failed or invalid alignment for a domain pair are each recorded
+        in ``stage_failures`` and the next item is tried. ``lverage_code``
+        reports the biological outcome of the remaining work and
+        ``run_status`` says whether anything was skipped.
         """
 
         self.lverage_code = LverageCode.NOT_SET
+        self.run_status = "ok"
+        self.stage_failures = []
+        self.stage_durations = dict.fromkeys(TIMED_STAGES)
         if stop_after not in (None, "alignment"):
             raise ValueError("stop_after must be None or 'alignment'")
         tf_sequences = self._validate_run_input(tf_sequence)
@@ -294,8 +404,7 @@ class Lverage:
         orf_list = self._get_sorted_orfs(tf_sequences, evidence_collector)
         if not orf_list:
             self.lverage_code = LverageCode.NO_ORF
-            if evidence_collector is not None:
-                evidence_collector.emit("gene_outcome", status="biological-no-hit", detail="no ORF")
+            self._finish(evidence_collector, "biological-no-hit", "no ORF")
             return []
 
         if evidence_collector is not None:
@@ -303,8 +412,7 @@ class Lverage:
         query_orf, query_domains = self._select_orf_from_candidates(orf_list, evidence_collector)
         if query_orf is None:
             self.lverage_code = LverageCode.NO_VALID_DOMAIN
-            if evidence_collector is not None:
-                evidence_collector.emit("gene_outcome", status="biological-no-hit", detail="no accepted query domain")
+            self._finish(evidence_collector, "biological-no-hit", "no accepted query domain")
             return []
 
         if evidence_collector is not None:
@@ -318,12 +426,28 @@ class Lverage:
             evidence_collector.emit(
                 "stage_attempt", stage_name="blast", orf_sequence=query_orf,
             )
-        if evidence_collector is not None and supports_evidence:
-            orthologs = self.ortholog_searcher.get_orthologs(
-                query_orf, evidence_collector=evidence_collector
-            )
-        else:
-            orthologs = self.ortholog_searcher.get_orthologs(query_orf)
+        events_before = len(getattr(evidence_collector, "events", None) or [])
+        with self._timed("blast"):
+            if evidence_collector is not None and supports_evidence:
+                orthologs = self.ortholog_searcher.get_orthologs(
+                    query_orf, evidence_collector=evidence_collector
+                )
+            else:
+                orthologs = self.ortholog_searcher.get_orthologs(query_orf)
+        # Skipped hits and species searches were already reported as evidence
+        # by the searcher; record them so they count towards run_status.
+        searcher_failures = getattr(self.ortholog_searcher, "last_failures", None)
+        if isinstance(searcher_failures, list):
+            self.stage_failures.extend(dict(failure) for failure in searcher_failures)
+        elif evidence_collector is not None:
+            # Searchers without last_failures report skipped hits as evidence.
+            for event in (getattr(evidence_collector, "events", None) or [])[events_before:]:
+                if event.get("event") == "ortholog_retrieval" and event.get("status") == "skipped":
+                    self.stage_failures.append({
+                        "stage_name": "blast", "item": "hit-retrieval",
+                        "hit_id": event.get("hit_id"), "accession": event.get("accession"),
+                        "error": event.get("error", ""),
+                    })
         if evidence_collector is not None and not supports_evidence:
             for ortholog_index, ortholog in enumerate(orthologs, start=1):
                 evidence_collector.emit(
@@ -332,18 +456,19 @@ class Lverage:
                 )
         if not orthologs:
             self.lverage_code = LverageCode.NO_ORTHOLOGS
-            if evidence_collector is not None:
-                retrieval_failed = any(
-                    event.get("event") == "blast_search_summary"
-                    and event.get("status") == "retrieval-failed"
-                    for event in getattr(evidence_collector, "events", [])
-                )
+            retrieval_failed = evidence_collector is not None and any(
+                event.get("event") == "blast_search_summary"
+                and event.get("status") == "retrieval-failed"
+                for event in getattr(evidence_collector, "events", [])
+            )
+            if retrieval_failed:
+                self.run_status = "failed"
                 evidence_collector.emit(
-                    "gene_outcome",
-                    status="failed" if retrieval_failed else "biological-no-hit",
-                    detail=("all BLAST hits failed sequence retrieval" if retrieval_failed
-                            else "no retained ortholog"),
+                    "gene_outcome", status="failed",
+                    detail="all BLAST hits failed sequence retrieval",
                 )
+            else:
+                self._finish(evidence_collector, "biological-no-hit", "no retained ortholog")
             return []
 
         ortholog_domain_sets = []
@@ -354,7 +479,17 @@ class Lverage:
                     "stage_attempt", stage_name="ortholog_pfam",
                     orf_sequence=query_orf, ortholog=ortholog,
                 )
-            ortholog_domains = list(self.domain_scanner.get_domains(ortholog.sequence))
+            try:
+                with self._timed("ortholog_pfam"):
+                    ortholog_domains = list(self.domain_scanner.get_domains(ortholog.sequence))
+            except Exception as error:
+                # The hit stays in place (so indices line up) with no domains.
+                ortholog_domain_sets.append([])
+                self._record_stage_failure(
+                    evidence_collector, "ortholog_pfam", "blast-hit", error,
+                    orf_sequence=query_orf, ortholog=ortholog,
+                )
+                continue
             ortholog_domain_sets.append(ortholog_domains)
             if evidence_collector is not None:
                 evidence_collector.emit(
@@ -376,54 +511,90 @@ class Lverage:
         for query_domain in query_domains:
             matching_positions = []
             ortholog_dbds = []
+
+            def pair_failure(ortholog_index, domain_index, error):
+                self._record_stage_failure(
+                    evidence_collector, "alignment", "domain-pair", error,
+                    orf_sequence=query_orf, ortholog=orthologs[ortholog_index],
+                    query_domain=query_domain,
+                    ortholog_domain=ortholog_domain_sets[ortholog_index][domain_index],
+                )
+
+            pending_pairs = []
             for ortholog_index, (ortholog, ortholog_domains) in enumerate(
                 zip(orthologs, ortholog_domain_sets)
             ):
                 for domain_index, ortholog_domain in enumerate(ortholog_domains):
                     if self._base_accession(query_domain.accession) != self._base_accession(ortholog_domain.accession):
                         continue
-                    matching_positions.append((ortholog_index, domain_index))
-                    ortholog_dbds.append(self._get_domain_slice(ortholog.sequence, ortholog_domain))
                     if evidence_collector is not None:
+                        evidence_collector.set_stage("alignment")
                         evidence_collector.emit(
                             "stage_attempt", stage_name="alignment",
                             orf_sequence=query_orf, ortholog=ortholog,
                             query_domain=query_domain,
                             ortholog_domain=ortholog_domain,
                         )
+                    pending_pairs.append((ortholog_index, domain_index))
+                    try:
+                        dbd = self._get_domain_slice(ortholog.sequence, ortholog_domain)
+                    except ValueError as error:
+                        pair_failure(ortholog_index, domain_index, error)
+                        continue
+                    matching_positions.append((ortholog_index, domain_index))
+                    ortholog_dbds.append(dbd)
 
             identity_matrix = [
                 [None] * len(ortholog_domains)
                 for ortholog_domains in ortholog_domain_sets
             ]
             if matching_positions:
-                query_dbd = self._get_domain_slice(query_orf, query_domain)
-                returned_identities = self.alignment_component.calc_identities(
-                    query_dbd,
-                    ortholog_dbds,
-                )
                 try:
-                    domain_identities = list(returned_identities)
-                except TypeError as error:
-                    raise TypeError("alignment component must return an ordered sequence of ratios") from error
-                if len(domain_identities) != len(matching_positions):
-                    raise ValueError("alignment component must return one ratio per ortholog domain")
-                for (ortholog_index, domain_index), identity in zip(
-                    matching_positions,
-                    domain_identities,
-                ):
-                    if isinstance(identity, bool) or not isinstance(identity, Real):
-                        raise ValueError("alignment identities must be finite numeric ratios")
-                    if not math.isfinite(identity) or identity < 0 or identity > 1:
-                        raise ValueError("alignment identities must be finite ratios between zero and one")
-                    identity_matrix[ortholog_index][domain_index] = float(identity)
+                    query_dbd = self._get_domain_slice(query_orf, query_domain)
+                    with self._timed("alignment"):
+                        returned_identities = self.alignment_component.calc_identities(
+                            query_dbd,
+                            ortholog_dbds,
+                        )
+                    try:
+                        domain_identities = list(returned_identities)
+                    except TypeError as error:
+                        raise ValueError(
+                            "alignment component must return an ordered sequence of ratios, "
+                            f"got {type(returned_identities).__name__}"
+                        ) from error
+                    if len(domain_identities) != len(matching_positions):
+                        raise ValueError(
+                            "alignment component must return one ratio per ortholog domain, "
+                            f"got {len(domain_identities)} for {len(matching_positions)}"
+                        )
+                except Exception as error:
+                    # The whole batch for this query domain failed: every
+                    # pair in it is skipped; other query domains continue.
+                    for ortholog_index, domain_index in matching_positions:
+                        pair_failure(ortholog_index, domain_index, error)
+                else:
+                    for (ortholog_index, domain_index), identity in zip(
+                        matching_positions,
+                        domain_identities,
+                    ):
+                        if not is_finite_real(identity, minimum=0, maximum=1):
+                            pair_failure(ortholog_index, domain_index, ValueError(
+                                "alignment identities must be finite ratios between "
+                                f"zero and one, got {identity!r}"
+                            ))
+                            continue
+                        identity_matrix[ortholog_index][domain_index] = float(identity)
             identities_by_query_domain.append(identity_matrix)
 
             if evidence_collector is not None:
+                evidence_collector.set_stage("alignment")
                 for ortholog_index, domain_index in matching_positions:
                     ortholog = orthologs[ortholog_index]
                     ortholog_domain = ortholog_domain_sets[ortholog_index][domain_index]
                     domain_identity = identity_matrix[ortholog_index][domain_index]
+                    if domain_identity is None:
+                        continue
                     evidence_collector.emit(
                         "domain_comparison", orf_sequence=query_orf, ortholog=ortholog,
                         query_domain=query_domain, ortholog_domain=ortholog_domain,
@@ -443,7 +614,7 @@ class Lverage:
                     if self._base_accession(query_domain.accession) != self._base_accession(ortholog_domain.accession):
                         continue
                     domain_identity = identities_by_query_domain[query_index][ortholog_index][domain_index]
-                    if domain_identity < self.dbd_identity_thresh:
+                    if domain_identity is None or domain_identity < self.dbd_identity_thresh:
                         continue
 
                     has_valid_domain_pair = True
@@ -518,7 +689,8 @@ class Lverage:
             self.lverage_code = LverageCode.STOPPED_AFTER_ALIGNMENT
             if evidence_collector is not None:
                 evidence_collector.set_stage("alignment")
-                evidence_collector.emit("gene_outcome", status="intentional-stop", error="")
+            self._finish(evidence_collector, "intentional-stop", "",
+                         usable=has_valid_domain_pair)
             return []
 
         if records:
@@ -527,11 +699,12 @@ class Lverage:
             self.lverage_code = LverageCode.NO_MOTIF
         else:
             self.lverage_code = LverageCode.NO_VALID_DBD
-        if evidence_collector is not None and self.lverage_code in (LverageCode.NO_MOTIF, LverageCode.NO_VALID_DBD):
-            evidence_collector.emit(
-                "gene_outcome", status="biological-no-hit",
-                detail=self.lverage_code.name,
-            )
+        self._finish(
+            evidence_collector,
+            None if self.lverage_code is LverageCode.SUCCESS else "biological-no-hit",
+            self.lverage_code.name,
+            usable=has_valid_domain_pair,
+        )
         return records
 
     @staticmethod

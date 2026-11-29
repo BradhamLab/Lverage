@@ -62,6 +62,19 @@ species' hits still reaches the cut. With a single combined database
 species whose hits all rank below that depth is cut off before the
 per-species filter runs. Raising ``max_target_seqs`` reduces this.
 
+``evalue_threshold`` must be a finite real number greater than zero; NaN,
+infinity, ``bool`` and other wrong types raise ``ValueError`` naming the
+parameter and value, as do invalid ``species_map`` tax IDs. A hit whose
+E-value is NaN, infinite or negative in any HSP, or whose identity or query
+coverage is not a finite ratio from 0 to 1, is skipped as malformed.
+
+One failing item does not end a search: a hit that cannot be retrieved or
+whose record cannot be built is skipped, and in per-species mode a species
+whose blastp run fails is skipped (a ``stage_failure`` evidence event) while
+the other species are searched. Each skipped item is listed in
+``last_failures``. The search raises only if every species fails or the
+combined-database search fails.
+
 ``LocalBlastSearcher`` validates each database prefix with ``blastdbcmd -info``
 and retrieves complete subject proteins from the database each hit came from.
 A missing ``blastp`` or ``blastdbcmd`` raises ``FileNotFoundError`` and a

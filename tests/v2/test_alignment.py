@@ -52,7 +52,8 @@ class BiopythonGlobalAlignmentTests(unittest.TestCase):
     def test_nonfinite_and_non_numeric_scores_are_rejected(self):
         with self.assertRaises(ValueError):
             BiopythonGlobalAlignment(match_score=float("inf"))
-        with self.assertRaises(TypeError):
+        # #16: wrong types for numeric parameters raise ValueError too.
+        with self.assertRaisesRegex(ValueError, "match_score .*got True"):
             BiopythonGlobalAlignment(match_score=True)
 
     def test_empty_sequences_are_rejected(self):
