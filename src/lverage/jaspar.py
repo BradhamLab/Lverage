@@ -4,17 +4,20 @@ from contextlib import closing
 from dataclasses import dataclass
 import hashlib
 import json
-import math
+import logging
 import os
 from pathlib import Path
 import re
 import sqlite3
 import tempfile
 
+from ._validation import is_finite_real, require_integer, require_real
 from .jaspar_inference import JASPAR_TAXA, infer_sequence, load_jaspar_data
 from .jaspar_models import load_cisbp_models
 from .motif_database import MotifDBRecordTemplate, MotifDBTemplate, MotifSearchRequest
 
+
+LOGGER = logging.getLogger(__name__)
 
 # Algorithm provenance only. Runtime does not import from or inspect this checkout.
 UPSTREAM_REPOSITORY = "https://github.com/amathelier/JASPAR-inference-tool"
@@ -99,9 +102,11 @@ class Jaspar2026MotifDB(MotifDBTemplate):
     Parameters
     ----------
     n_hits : int, optional
-        Maximum retained predictions per request; default is 10.
+        Maximum retained predictions per request; a positive integer.
+        Default is 10.
     escore_threshold : float, optional
-        Maximum inference BLAST E-value; default is ``1e-6``. Equivalence
+        Maximum inference BLAST E-value; a finite real number greater than
+        zero (``bool`` is rejected). Default is ``1e-6``. Equivalence
         to the former REST endpoint's E-value has not been established.
     data_dir : str or pathlib.Path, optional
         Local inference reference-data tree. Defaults to the
@@ -130,15 +135,10 @@ class Jaspar2026MotifDB(MotifDBTemplate):
     def __init__(self, n_hits=10, escore_threshold=1e-6, *, data_dir=None,
                  sqlite_db=None, blastp_path="blastp", hmmscan_path="hmmscan",
                  hmmalign_path="hmmalign"):
-        if isinstance(n_hits, bool) or not isinstance(n_hits, int) or n_hits <= 0:
-            raise ValueError("n_hits must be a positive integer")
-        if (isinstance(escore_threshold, bool)
-                or not isinstance(escore_threshold, (int, float))
-                or not math.isfinite(escore_threshold) or escore_threshold <= 0):
-            raise ValueError("escore_threshold must be a positive finite number")
-
-        self.n_hits = n_hits
-        self.escore_threshold = float(escore_threshold)
+        self.n_hits = require_integer(n_hits, "n_hits", minimum=1)
+        self.escore_threshold = require_real(
+            escore_threshold, "escore_threshold", minimum=0, min_inclusive=False,
+        )
         self.data_dir = self._configured_path(data_dir, "LVERAGE_JASPAR_DATA_DIR")
         self.sqlite_db = self._configured_path(sqlite_db, "LVERAGE_JASPAR_SQLITE_DB")
         self.blastp_path = blastp_path
@@ -334,8 +334,7 @@ class Jaspar2026MotifDB(MotifDBTemplate):
         bool
             Whether the identifier appears in the local species annotations.
         """
-        if isinstance(species_tax_id, bool) or not isinstance(species_tax_id, int) or species_tax_id <= 0:
-            raise ValueError("species_tax_id must be a positive integer")
+        species_tax_id = require_integer(species_tax_id, "species_tax_id", minimum=1)
         self._validate_configuration()
         if self._species_ids is None:
             try:
@@ -365,13 +364,23 @@ class Jaspar2026MotifDB(MotifDBTemplate):
         list of JasparRecord
             Exact-version predictions passing the inference E-value and
             species filters, limited to ``n_hits``. Empty if none survive.
+            A prediction whose E-value is NaN, infinite, or negative, or
+            whose DBD identity is not a finite ratio from zero to one, is
+            skipped with a logged warning.
+
+        Raises
+        ------
+        TypeError
+            ``request`` is not a ``MotifSearchRequest``.
+        ValueError
+            The species identifier is not a positive integer, or a matched
+            local matrix has inconsistent, non-finite, or negative PFM counts.
         """
         if not isinstance(request, MotifSearchRequest):
             raise TypeError("request must be a MotifSearchRequest")
-        if (isinstance(request.ortholog_species_tax_id, bool)
-                or not isinstance(request.ortholog_species_tax_id, int)
-                or request.ortholog_species_tax_id <= 0):
-            raise ValueError("ortholog_species_tax_id must be a positive integer")
+        species_tax_id = require_integer(
+            request.ortholog_species_tax_id, "ortholog_species_tax_id", minimum=1,
+        )
 
         sequence = self._window_ortholog_sequence(
             request.ortholog_sequence, request.ortholog_domain,
@@ -404,10 +413,26 @@ class Jaspar2026MotifDB(MotifDBTemplate):
 
         accepted = []
         for prediction in predictions:
-            if prediction["evalue"] > self.escore_threshold:
+            evalue = prediction.get("evalue")
+            if not is_finite_real(evalue, minimum=0):
+                # NaN compares false with every threshold, so without this
+                # check a NaN E-value would pass the filter below.
+                LOGGER.warning(
+                    "Skipping JASPAR prediction %s with a non-finite or negative E-value: %r",
+                    prediction.get("matrix_id"), evalue,
+                )
+                continue
+            if evalue > self.escore_threshold:
+                continue
+            dbd_identity = prediction.get("dbd_identity")
+            if not is_finite_real(dbd_identity, minimum=0, maximum=1):
+                LOGGER.warning(
+                    "Skipping JASPAR prediction %s with a DBD identity outside 0 to 1: %r",
+                    prediction.get("matrix_id"), dbd_identity,
+                )
                 continue
             record, species_ids = self._resolve_matrix(prediction)
-            if request.ortholog_species_tax_id not in species_ids:
+            if species_tax_id not in species_ids:
                 continue
             accepted.append(record)
             if len(accepted) >= self.n_hits:
@@ -455,6 +480,13 @@ class Jaspar2026MotifDB(MotifDBTemplate):
         lengths = {len(values) for values in pfm.values()}
         if len(lengths) != 1 or not lengths.pop():
             raise ValueError(f"local JASPAR matrix {matrix_id} has inconsistent PFM rows")
+        for base, values in pfm.items():
+            for column, count in enumerate(values):
+                if not is_finite_real(count, minimum=0):
+                    raise ValueError(
+                        f"local JASPAR matrix {matrix_id} has a non-finite or negative "
+                        f"PFM count {count!r} at {base}[{column}]"
+                    )
         if not annotations or not annotations[0][0]:
             raise ValueError(f"local JASPAR matrix {matrix_id} has no TF class annotation")
         try:

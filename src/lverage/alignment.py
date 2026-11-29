@@ -2,10 +2,10 @@
 
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
-import math
-from numbers import Real
 
 from Bio.Align import PairwiseAligner
+
+from ._validation import require_real
 
 
 class AlignmentTemplate(ABC):
@@ -63,10 +63,10 @@ class BiopythonGlobalAlignment(AlignmentTemplate):
 
     Raises
     ------
-    TypeError
-        If the gap model or a score has an unsupported type.
     ValueError
-        If a score is non-finite or linear gap scores are unequal.
+        If the gap model is unsupported, a score is not a finite real number
+        (``bool`` and NaN included), or linear gap scores are unequal. Score
+        messages name the parameter and the rejected value.
     """
 
     def __init__(self,
@@ -76,7 +76,7 @@ class BiopythonGlobalAlignment(AlignmentTemplate):
                  open_gap_score: float = -2,
                  extend_gap_score: float = -0.5):
         if gap_model not in ("affine", "linear"):
-            raise ValueError("gap_model must be 'affine' or 'linear'")
+            raise ValueError(f"gap_model must be 'affine' or 'linear', got {gap_model!r}")
 
         scores = {
             "match_score": match_score,
@@ -85,10 +85,7 @@ class BiopythonGlobalAlignment(AlignmentTemplate):
             "extend_gap_score": extend_gap_score,
         }
         for name, score in scores.items():
-            if isinstance(score, bool) or not isinstance(score, Real):
-                raise TypeError(f"{name} must be a real number")
-            if not math.isfinite(score):
-                raise ValueError(f"{name} must be finite")
+            require_real(score, name)
         if gap_model == "linear" and open_gap_score != extend_gap_score:
             raise ValueError("linear gap scoring requires equal open and extend scores")
 
