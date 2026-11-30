@@ -25,6 +25,14 @@ RESULT_HEADERS = [
     "Hit Pfam Name", "Global Alignment Identity Percent", "Motif Name",
     "JASPAR Tool DBD Identity Ratio", "Motif PFM JSON", "ORF ID",
 ]
+FULL_RESULT_HEADERS = [
+    "Gene", "ORF ID", "Query Pfam Name", "BLAST Hit ID", "BLAST Accession",
+    "BLAST Description", "Ortholog Species", "BLAST E-value",
+    "BLAST Identity Ratio", "BLAST Identity Percent", "Query Coverage Ratio",
+    "Query Coverage Percent", "Hit Pfam Name",
+    "Global Alignment Identity Percent", "Motif Matrix ID", "Motif Name",
+    "Motif Class", "JASPAR Tool DBD Identity Ratio", "Motif PFM JSON",
+]
 ERROR_HEADERS = [
     "Gene", "ORF ID", "Stage", "BLAST Hit ID", "BLAST Accession",
     "Query Pfam Name", "Hit Pfam Name", "Attempted Identifier", "Error",
@@ -83,10 +91,13 @@ def build_parser():
         prog="lverage",
         description=(
             "Run V2 on one nucleotide FASTA file per gene. --output-dir creates "
-            "results.csv, errors.csv, orfs.fasta, and metadata.json."
+            "results.csv, results_full.csv, errors.csv, orfs.fasta, and metadata.json."
         ),
         epilog=(
             "results.csv has ten columns ordered by gene and supporting evidence. "
+            "results_full.csv has 19 columns (adding BLAST hit ID, accession, "
+            "E-value, identity and coverage, matrix ID and motif class) with the "
+            "same rows as results.csv. "
             "errors.csv holds execution diagnostics. Every row "
             "repeats its applicable supporting fields; blank cells mean "
             "unavailable or not reached. --stop-after alignment "
@@ -110,7 +121,7 @@ def build_parser():
     parser.add_argument("--refresh-blast-db", action="store_true", help="rebuild the cached per-species BLAST databases even if valid ones exist")
     parser.add_argument("--species-map", required=True, metavar="JSON", help="JSON mapping species names to NCBI tax IDs")
     parser.add_argument("--pfam-db", required=True, metavar="DIR", help="local PfamScan database directory")
-    parser.add_argument("--output-dir", required=True, metavar="DIR", help="new directory for results.csv, errors.csv, orfs.fasta, and metadata.json")
+    parser.add_argument("--output-dir", required=True, metavar="DIR", help="new directory for results.csv (10 columns), results_full.csv (19 columns, same rows), errors.csv, orfs.fasta, and metadata.json")
     parser.add_argument("--blastp", default="blastp", metavar="EXE", help="blastp executable name or path")
     parser.add_argument("--blastdbcmd", default="blastdbcmd", metavar="EXE", help="blastdbcmd executable name or path")
     parser.add_argument("--makeblastdb", default="makeblastdb", metavar="EXE", help="makeblastdb executable, used to build per-species databases")
@@ -460,6 +471,9 @@ def _build_pipeline(args, species_map, blast_databases=None):
     )
 
 
+METADATA_SCHEMA_VERSION = 4
+
+
 def _timestamp():
     return datetime.now(timezone.utc).isoformat()
 
@@ -470,6 +484,12 @@ def _redact_error(error):
     text = re.sub(r"(?i)(token|password|secret|api[_-]?key)=([^\s&]+)", r"\1=<redacted>", text)
     text = re.sub(r"(?i)bearer\s+[A-Za-z0-9._~+/-]+=*", "Bearer <redacted>", text)
     return text
+
+
+def _percent(ratio):
+    if ratio is None or ratio == "":
+        return ""
+    return round(float(ratio) * 100, 4)
 
 
 def _orf_id(sequence):
@@ -517,24 +537,52 @@ def _grouped_result_rows(gene, events, sequence_ids):
 
     def row(sequence, query=None, hit=None, domain=None, comparison=None,
             motif=None, retrieval=None):
-        result = {header: "" for header in RESULT_HEADERS}
+        result = {header: "" for header in FULL_RESULT_HEADERS}
         result.update({"Gene": gene, "ORF ID": sequence_ids.get(sequence, "")})
         if query is not None:
             result["Query Pfam Name"] = query.name
         if hit is not None:
             result["BLAST Description"] = hit.description
             result["Ortholog Species"] = hit.species_name
+            result["BLAST Hit ID"] = hit.hit_id or ""
+            result["BLAST Accession"] = hit.accession
+            result["BLAST E-value"] = hit.evalue
+            result["BLAST Identity Ratio"] = hit.identity
+            result["BLAST Identity Percent"] = _percent(hit.identity)
+            result["Query Coverage Ratio"] = hit.query_coverage
+            result["Query Coverage Percent"] = _percent(hit.query_coverage)
         if retrieval is not None:
             result["BLAST Description"] = retrieval.get("description", "")
             result["Ortholog Species"] = retrieval.get("species_name", "")
+            for column, key in (
+                ("BLAST Hit ID", "hit_id"), ("BLAST Accession", "accession"),
+                ("BLAST E-value", "evalue"),
+                ("BLAST Identity Ratio", "identity_ratio"),
+                ("BLAST Identity Percent", "identity_percent"),
+                ("Query Coverage Ratio", "query_coverage_ratio"),
+                ("Query Coverage Percent", "query_coverage_percent"),
+            ):
+                value = retrieval.get(key)
+                result[column] = "" if value is None else value
+            for column, ratio_key, percent_key in (
+                ("BLAST Identity Percent", "identity_ratio", "identity_percent"),
+                ("Query Coverage Percent", "query_coverage_ratio", "query_coverage_percent"),
+            ):
+                ratio = retrieval.get(ratio_key)
+                if ratio is not None:
+                    result[column] = _percent(ratio)
+                elif retrieval.get(percent_key) is not None:
+                    result[column] = round(float(retrieval[percent_key]), 4)
         if domain is not None:
             result["Hit Pfam Name"] = domain.name
         if comparison is not None:
-            result["Global Alignment Identity Percent"] = comparison["domain_identity"] * 100
+            result["Global Alignment Identity Percent"] = _percent(comparison["domain_identity"])
         if motif is not None:
             record = motif["motif_record"]
             values = dict(zip(record.get_headers(), record.get_values()))
+            result["Motif Matrix ID"] = values.get("Matrix ID", "")
             result["Motif Name"] = values.get("Motif Name", "")
+            result["Motif Class"] = values.get("Motif Class", "")
             result["JASPAR Tool DBD Identity Ratio"] = values.get(
                 "JASPAR Tool DBD Identity Ratio", "")
             pfm = values.get("PFM")
@@ -655,28 +703,52 @@ class _Bundle:
         for gene, events in grouped_events.items():
             rows.extend(_grouped_result_rows(gene, events, self.sequence_ids))
         errors = list(_error_rows(self.events, self.sequence_ids))
-        self._write_csv("results.csv", RESULT_HEADERS, rows)
-        self._write_csv("errors.csv", ERROR_HEADERS, errors)
-        self._write_orfs()
-        self.flush_metadata()
-
-    def _write_csv(self, filename, headers, rows):
-        path = self.path / filename
-        temporary = self.path / ("." + filename + ".tmp")
+        compact = [{header: row[header] for header in RESULT_HEADERS} for row in rows]
+        outputs = [
+            ("results_full.csv", lambda path: self._write_csv(path, FULL_RESULT_HEADERS, rows)),
+            ("results.csv", lambda path: self._write_csv(path, RESULT_HEADERS, compact)),
+            ("errors.csv", lambda path: self._write_csv(path, ERROR_HEADERS, errors)),
+            ("orfs.fasta", self._write_orfs),
+        ]
+        temporaries = {name: self.path / ("." + name + ".tmp") for name, _ in outputs}
         try:
-            with temporary.open("w", encoding="utf-8", newline="") as handle:
-                writer = csv.DictWriter(handle, fieldnames=headers, lineterminator="\n")
-                writer.writeheader()
-                writer.writerows(rows)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temporary, path)
+            try:
+                for name, writer in outputs:
+                    writer(temporaries[name])
+                for name, _ in outputs:
+                    os.replace(temporaries[name], self.path / name)
+                self.flush_metadata()
+            except Exception as error:
+                self.metadata["completion"] = "failed"
+                self.metadata["current_stage"] = "output"
+                if not self.metadata.get("finished_at"):
+                    self.metadata["finished_at"] = _timestamp()
+                self.metadata["errors"].append(
+                    {"gene": None, "stage": "output", "error": _redact_error(error)})
+                try:
+                    self.flush_metadata()
+                except Exception:
+                    pass
+                raise
         finally:
-            if temporary.exists():
-                temporary.unlink()
+            for temporary in temporaries.values():
+                try:
+                    if temporary.exists():
+                        temporary.unlink()
+                except OSError:
+                    pass
 
-    def _write_orfs(self):
-        with (self.path / "orfs.fasta").open("w", encoding="utf-8", newline="\n") as handle:
+    @staticmethod
+    def _write_csv(temporary, headers, rows):
+        with temporary.open("w", encoding="utf-8", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=headers, lineterminator="\n")
+            writer.writeheader()
+            writer.writerows(rows)
+            handle.flush()
+            os.fsync(handle.fileno())
+
+    def _write_orfs(self, temporary):
+        with temporary.open("w", encoding="utf-8", newline="\n") as handle:
             for identifier in sorted(self.sequence_by_id):
                 sequence = self.sequence_by_id[identifier]
                 handle.write(f">{identifier}\n")
@@ -723,7 +795,7 @@ def _metadata(args, inputs, species_path, species_map=None, blast_databases=None
     except importlib.metadata.PackageNotFoundError:
         package_version = "unknown"
     return {
-        "schema_version": 3,
+        "schema_version": METADATA_SCHEMA_VERSION,
         "results_format": "compact-csv",
         "started_at": _timestamp(), "updated_at": _timestamp(), "finished_at": None,
         "completion": "in-progress", "current_gene": None, "current_stage": "preflight-complete",
@@ -784,11 +856,12 @@ def _metadata(args, inputs, species_path, species_map=None, blast_databases=None
         },
         "sequence_id_convention": "orf_<full lowercase SHA-256 of ASCII protein sequence>; identical sequences share one FASTA record; table rows retain per-gene associations",
         "result_columns": RESULT_HEADERS.copy(),
+        "full_result_columns": FULL_RESULT_HEADERS.copy(),
         "result_row_order": "gene filename ascending; JASPAR Tool DBD Identity Ratio descending within each gene; blank ratios last; stable ties preserve evidence order",
         "error_columns": ERROR_HEADERS.copy(),
         "limitations": [
             "Results and errors are collected in memory and written after processing, including handled gene failures. An abrupt process termination may leave no final CSV or FASTA.",
-            "The compact CSV omits matrix IDs and domain coordinates; distinct versions and occurrences can produce identical-looking rows. Rows are not deduplicated.",
+            "The compact CSV (results.csv) omits matrix IDs and BLAST statistics; results_full.csv includes them. Neither file has domain coordinates; distinct versions and occurrences can produce identical-looking rows. Rows are not deduplicated.",
         ],
     }
 
@@ -932,7 +1005,11 @@ def main(argv=None):
         metadata["summary"]["genes_failed"] = failures
         metadata["completion"] = "failed"
         metadata["finished_at"] = _timestamp()
-        bundle.finish()
+        try:
+            bundle.finish()
+        except Exception as finish_error:
+            print(f"lverage: writing output failed: {_redact_error(finish_error)}", file=sys.stderr)
+            return 1
         print(f"lverage: pipeline initialization failed: {safe_error}", file=sys.stderr)
         return 1
 
@@ -1029,7 +1106,11 @@ def main(argv=None):
     metadata["completion"] = "failed" if failures else ("intentionally-stopped" if metadata["summary"]["genes_intentionally_stopped"] else "completed")
     metadata["current_gene"] = None
     metadata["current_stage"] = "finished"
-    bundle.finish()
+    try:
+        bundle.finish()
+    except Exception as finish_error:
+        print(f"lverage: writing output failed: {_redact_error(finish_error)}", file=sys.stderr)
+        return 1
     return 1 if failures else 0
 
 

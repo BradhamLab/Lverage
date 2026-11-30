@@ -17,7 +17,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from lverage.alignment import AlignmentTemplate
-from lverage.cli import main
+from lverage.cli import METADATA_SCHEMA_VERSION, RESULT_HEADERS, main
 from lverage.domain_scanner import DomainRecord, DomainScannerTemplate
 from lverage.evidence import EvidenceCollector
 from lverage.motif_database import MotifDBRecordTemplate, MotifDBTemplate
@@ -395,6 +395,11 @@ class CliRecoveryTests(unittest.TestCase):
             code = main(args)
         with (self.root / "out" / "results.csv").open(newline="") as handle:
             rows = list(csv.DictReader(handle))
+        with (self.root / "out" / "results_full.csv").open(newline="") as handle:
+            full = list(csv.DictReader(handle))
+        self.assertEqual(len(full), len(rows))
+        for full_row, row in zip(full, rows):
+            self.assertEqual({h: full_row[h] for h in RESULT_HEADERS}, row)
         metadata = json.loads((self.root / "out" / "metadata.json").read_text())
         return code, rows, metadata, stderr.getvalue()
 
@@ -423,7 +428,7 @@ class CliRecoveryTests(unittest.TestCase):
             "genes_total": 1, "genes_completed": 1, "genes_failed": 0,
             "genes_intentionally_stopped": 0, "genes_partial": 1})
         self.assertEqual(metadata["completion"], "completed")
-        self.assertEqual(metadata["schema_version"], 3)
+        self.assertEqual(metadata["schema_version"], METADATA_SCHEMA_VERSION)
         self.assertIn("lverage: skipped sequence-fragment at orf for gene alpha:", stderr)
         self.assertIn("lverage: skipped blast-hit at ortholog_pfam for gene alpha:", stderr)
 

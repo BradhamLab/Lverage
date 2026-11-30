@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from lverage.cli import RESULT_HEADERS, _build_pipeline, _validate_inputs, build_parser, main
+from lverage.cli import (FULL_RESULT_HEADERS, METADATA_SCHEMA_VERSION, RESULT_HEADERS, _build_pipeline, _validate_inputs, build_parser, main)
 from lverage.domain_scanner import DomainRecord, DomainScannerTemplate
 from lverage.jaspar import JasparRecord
 from lverage.motif_database import MotifDBTemplate
@@ -186,13 +186,27 @@ class LverageCliTests(unittest.TestCase):
                 code = main(list(arguments))
         return code, stderr.getvalue()
 
-    def read_rows(self, output_dir):
-        with (output_dir / "results.csv").open(encoding="utf-8", newline="") as handle:
+    def read_rows(self, output_dir, filename="results.csv"):
+        with (output_dir / filename).open(encoding="utf-8", newline="") as handle:
             return list(csv.DictReader(handle, delimiter=","))
 
-    def read_header(self, output_dir):
-        with (output_dir / "results.csv").open(encoding="utf-8", newline="") as handle:
+    def read_header(self, output_dir, filename="results.csv"):
+        with (output_dir / filename).open(encoding="utf-8", newline="") as handle:
             return next(csv.reader(handle))
+
+    def read_full_rows(self, output_dir):
+        return self.read_rows(output_dir, "results_full.csv")
+
+    def read_full_header(self, output_dir):
+        return self.read_header(output_dir, "results_full.csv")
+
+    def assert_full_matches_compact(self, output_dir):
+        full = self.read_full_rows(output_dir)
+        compact = self.read_rows(output_dir)
+        self.assertEqual(len(full), len(compact))
+        for full_row, compact_row in zip(full, compact):
+            self.assertEqual({h: full_row[h] for h in RESULT_HEADERS}, compact_row)
+        return full
 
     def read_errors(self, output_dir):
         with (output_dir / "errors.csv").open(encoding="utf-8", newline="") as handle:
@@ -214,7 +228,8 @@ class LverageCliTests(unittest.TestCase):
         destination = self.root / "bundle"
         self.assertEqual(code, 0)
         self.assertEqual({p.name for p in destination.iterdir()},
-                         {"results.csv", "errors.csv", "orfs.fasta", "metadata.json"})
+                         {"results.csv", "results_full.csv", "errors.csv", "orfs.fasta",
+                          "metadata.json"})
         rows = self.read_rows(destination)
         self.assertEqual(list(rows[0]), [
             "Gene", "Ortholog Species", "BLAST Description", "Query Pfam Name",
@@ -227,10 +242,45 @@ class LverageCliTests(unittest.TestCase):
         self.assertEqual(json.loads(rows[0]["Motif PFM JSON"])["A"], [1, 2])
         self.assertEqual(self.read_errors(destination), [])
         metadata = json.loads((destination / "metadata.json").read_text())
-        self.assertEqual(metadata["schema_version"], 3)
+        self.assertEqual(metadata["schema_version"], 4)
+        self.assertEqual(metadata["schema_version"], METADATA_SCHEMA_VERSION)
+        self.assertEqual([p.name for p in destination.glob(".*.tmp")], [])
         self.assertEqual(metadata["results_format"], "compact-csv")
+        self.assertEqual(metadata["result_columns"], RESULT_HEADERS)
+        self.assertEqual(metadata["full_result_columns"], FULL_RESULT_HEADERS)
         self.assertEqual(metadata["summary"]["genes_completed"], 1)
         self.assertEqual(metadata["settings"]["blast_top_n_scope"], "per-species")
+
+    def test_full_results_header_and_matched_values(self):
+        self.write_fasta("gene.fa")
+        pipeline = self.matched_pipeline(StubMotifDatabase([make_motif("MA0593.1", "Example")]))
+        with stub_identities(pipeline, return_value=0.9):
+            code, _ = self.run_cli(pipeline, *self.arguments())
+        destination = self.root / "bundle"
+        self.assertEqual(code, 0)
+        header = self.read_full_header(destination)
+        self.assertEqual(header, FULL_RESULT_HEADERS)
+        self.assertEqual(header, [
+            "Gene", "ORF ID", "Query Pfam Name", "BLAST Hit ID", "BLAST Accession",
+            "BLAST Description", "Ortholog Species", "BLAST E-value",
+            "BLAST Identity Ratio", "BLAST Identity Percent", "Query Coverage Ratio",
+            "Query Coverage Percent", "Hit Pfam Name",
+            "Global Alignment Identity Percent", "Motif Matrix ID", "Motif Name",
+            "Motif Class", "JASPAR Tool DBD Identity Ratio", "Motif PFM JSON",
+        ])
+        self.assertEqual(self.read_header(destination), RESULT_HEADERS)
+        rows = self.assert_full_matches_compact(destination)
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row["BLAST Hit ID"], "native|NP_1|")
+        self.assertEqual(row["BLAST Accession"], "NP_1")
+        self.assertEqual(float(row["BLAST E-value"]), 1e-20)
+        self.assertEqual(float(row["BLAST Identity Ratio"]), 0.8)
+        self.assertAlmostEqual(float(row["BLAST Identity Percent"]), 80.0)
+        self.assertEqual(float(row["Query Coverage Ratio"]), 0.9)
+        self.assertAlmostEqual(float(row["Query Coverage Percent"]), 90.0)
+        self.assertEqual(row["Motif Matrix ID"], "MA0593.1")
+        self.assertEqual(row["Motif Class"], "Homeobox")
 
     def test_candidates_are_longest_first_and_shared_fasta_is_unique(self):
         self.write_fasta("alpha.fa")
@@ -258,6 +308,8 @@ class LverageCliTests(unittest.TestCase):
         rows = self.read_rows(self.root / "no-orfs")
         self.assertEqual(code, 0)
         self.assertEqual(rows, [{h: "empty" if h == "Gene" else "" for h in RESULT_HEADERS}])
+        self.assertEqual(self.read_full_rows(self.root / "no-orfs"),
+                         [{h: "empty" if h == "Gene" else "" for h in FULL_RESULT_HEADERS}])
         self.assertEqual(self.read_header(self.root / "no-orfs"), RESULT_HEADERS)
         self.assertEqual(self.read_errors(self.root / "no-orfs"), [])
         pipeline = self.make_pipeline(orfs={"ACGT": ["AAAA"]},
@@ -267,7 +319,57 @@ class LverageCliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(row["Query Pfam Name"], "Homeobox")
         self.assertEqual(row["BLAST Description"], "")
+        full = self.assert_full_matches_compact(self.root / "no-hits")[0]
+        for column in ("BLAST Hit ID", "BLAST Accession", "BLAST E-value",
+                       "BLAST Identity Ratio", "BLAST Identity Percent",
+                       "Query Coverage Ratio", "Query Coverage Percent",
+                       "Motif Matrix ID", "Motif Class"):
+            self.assertEqual(full[column], "", column)
         self.assertEqual(self.read_errors(self.root / "no-hits"), [])
+
+    def test_percent_columns_are_rounded_and_ratios_stay_exact(self):
+        self.write_fasta("gene.fa")
+        pipeline = self.make_pipeline(
+            orfs={"ACGT": ["AAAA"]},
+            domains={"AAAA": [DomainRecord("Homeobox", "PF00046.1", 0, 4)],
+                     "CCCC": [DomainRecord("Homeobox", "PF00046.2", 0, 4)]},
+            orthologs=[OrthologRecord(
+                "NP_1", "Homeobox protein [Homo sapiens]", "Homo sapiens", 9606,
+                "CCCC", 1e-20, 0.57, 0.29, hit_id="native|NP_1|")],
+            database=StubMotifDatabase([make_motif("MA0001.1", "Example")]))
+        with stub_identities(pipeline, return_value=0.57):
+            code, _ = self.run_cli(pipeline, *self.arguments())
+        self.assertEqual(code, 0)
+        destination = self.root / "bundle"
+        full = self.assert_full_matches_compact(destination)[0]
+        self.assertEqual(full["BLAST Identity Percent"], "57.0")
+        self.assertEqual(full["Query Coverage Percent"], "29.0")
+        self.assertEqual(full["BLAST Identity Ratio"], "0.57")
+        self.assertEqual(full["Query Coverage Ratio"], "0.29")
+        self.assertEqual(full["Global Alignment Identity Percent"], "57.0")
+        self.assertEqual(self.read_rows(destination)[0]["Global Alignment Identity Percent"], "57.0")
+
+    def test_hit_without_hit_domains_keeps_blast_columns_and_blanks_the_rest(self):
+        self.write_fasta("gene.fa")
+        pipeline = self.make_pipeline(
+            orfs={"ACGT": ["AAAA"]},
+            domains={"AAAA": [DomainRecord("Homeobox", "PF00046.1", 0, 4)]},
+            orthologs=[make_ortholog(sequence="CCCC")])
+        code, _ = self.run_cli(pipeline, *self.arguments())
+        self.assertEqual(code, 0)
+        full = self.assert_full_matches_compact(self.root / "bundle")
+        hit_rows = [r for r in full if r["BLAST Accession"] == "NP_1"]
+        self.assertEqual(len(hit_rows), 1)
+        for row in hit_rows:
+            self.assertEqual(row["BLAST Hit ID"], "native|NP_1|")
+            self.assertEqual(float(row["BLAST E-value"]), 1e-20)
+            self.assertEqual(row["BLAST Identity Percent"], "80.0")
+            self.assertEqual(row["Query Coverage Percent"], "90.0")
+            self.assertEqual(row["Ortholog Species"], "Homo sapiens")
+            for column in ("Hit Pfam Name", "Global Alignment Identity Percent",
+                           "Motif Matrix ID", "Motif Name", "Motif Class",
+                           "JASPAR Tool DBD Identity Ratio", "Motif PFM JSON"):
+                self.assertEqual(row[column], "", column)
 
     def test_below_threshold_keeps_alignment_and_does_not_call_motif_search(self):
         self.write_fasta("gene.fa")
@@ -294,6 +396,8 @@ class LverageCliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(len(rows), 2)
         self.assertEqual(rows[0], rows[1])
+        full = self.assert_full_matches_compact(self.root / "bundle")
+        self.assertEqual([r["Motif Matrix ID"] for r in full], ["MA0001.1", "MA0001.2"])
         self.assertTrue(all(r["Query Pfam Name"] == r["Hit Pfam Name"] == "Homeobox" for r in rows))
 
     def test_same_named_domain_occurrences_keep_their_own_alignment_scores(self):
@@ -360,6 +464,9 @@ class LverageCliTests(unittest.TestCase):
         rows = self.read_rows(self.root / "bundle")
         self.assertEqual(code, 0)
         self.assertEqual([r["Gene"] for r in rows], ["alpha"] * 5 + ["beta"] * 5)
+        full = self.assert_full_matches_compact(self.root / "bundle")
+        self.assertEqual(full[-1]["Motif Matrix ID"], "")
+        self.assertEqual(full[0]["BLAST Accession"], "NP_2")
         for gene in ("alpha", "beta"):
             group = [r for r in rows if r["Gene"] == gene]
             self.assertEqual([r["JASPAR Tool DBD Identity Ratio"] for r in group],
@@ -463,6 +570,17 @@ class LverageCliTests(unittest.TestCase):
         skipped = [r for r in rows if r["BLAST Description"] == "Skipped protein [Homo sapiens]"]
         self.assertEqual(len(skipped), 1)
         self.assertEqual(skipped[0]["Hit Pfam Name"], "")
+        full = self.assert_full_matches_compact(self.root / "bundle")
+        failed = [r for r in full if r["BLAST Description"] == "Skipped protein [Homo sapiens]"]
+        self.assertEqual(len(failed), 1)
+        self.assertEqual(failed[0]["BLAST Hit ID"], "native|hit4|")
+        self.assertEqual(failed[0]["BLAST Accession"], "NP_4")
+        self.assertEqual(float(failed[0]["BLAST E-value"]), 1e-20)
+        self.assertEqual(float(failed[0]["BLAST Identity Ratio"]), 0.8)
+        self.assertEqual(float(failed[0]["BLAST Identity Percent"]), 80.0)
+        self.assertEqual(float(failed[0]["Query Coverage Ratio"]), 0.9)
+        self.assertEqual(float(failed[0]["Query Coverage Percent"]), 90.0)
+        self.assertEqual(failed[0]["Motif Matrix ID"], "")
         self.assertEqual(self.read_errors(self.root / "bundle")[0]["BLAST Accession"], "NP_4")
         metadata = json.loads((self.root / "bundle" / "metadata.json").read_text())
         self.assertEqual(metadata["summary"]["genes_partial"], 1)
@@ -508,30 +626,84 @@ class LverageCliTests(unittest.TestCase):
         self.assertEqual([r["Stage"] for r in errors], ["initialization", "initialization"])
         self.assertTrue(all(r["Error"] == "setup failed" for r in errors))
 
+    def tmp_files(self, destination):
+        return sorted(p.name for p in destination.glob(".*.tmp"))
+
     def test_csv_is_not_written_on_events_and_is_published_only_at_finish(self):
         from lverage.cli import _Bundle
         destination = self.root / "deferred"
         destination.mkdir()
-        bundle = _Bundle(destination, {})
+        bundle = _Bundle(destination, {"errors": []})
         bundle.add_event("gene", {"event": "gene_start", "stage": "input"})
-        self.assertFalse((destination / "results.csv").exists())
-        self.assertFalse((destination / "errors.csv").exists())
+        for name in ("results.csv", "errors.csv", "results_full.csv", "orfs.fasta"):
+            self.assertFalse((destination / name).exists())
         bundle.finish()
-        self.assertTrue((destination / "results.csv").exists())
-        self.assertTrue((destination / "errors.csv").exists())
+        for name in ("results.csv", "errors.csv", "results_full.csv", "orfs.fasta"):
+            self.assertTrue((destination / name).exists(), name)
+        self.assertEqual(self.tmp_files(destination), [])
 
     def test_formatter_failure_preserves_previous_csv(self):
         from lverage.cli import _Bundle
         destination = self.root / "atomic"
         destination.mkdir()
-        bundle = _Bundle(destination, {})
+        bundle = _Bundle(destination, {"errors": []})
         bundle.add_event("gene", {"event": "gene_start", "stage": "input"})
         bundle.finish()
         before = (destination / "results.csv").read_bytes()
+        before_full = (destination / "results_full.csv").read_bytes()
         with patch("lverage.cli._grouped_result_rows", side_effect=RuntimeError("format failed")):
             with self.assertRaisesRegex(RuntimeError, "format failed"):
                 bundle.finish()
         self.assertEqual((destination / "results.csv").read_bytes(), before)
+        self.assertEqual((destination / "results_full.csv").read_bytes(), before_full)
+        self.assertEqual(self.tmp_files(destination), [])
+
+    def test_staging_failure_publishes_nothing_and_records_failure(self):
+        from lverage.cli import _Bundle
+        destination = self.root / "staged"
+        destination.mkdir()
+        bundle = _Bundle(destination, {"errors": [], "completion": "completed",
+                                       "finished_at": None})
+        bundle.add_event("gene", {"event": "gene_start", "stage": "input",
+                                  "orf_sequence": "AAAA"})
+        # Simulate the failure by making the staging path of errors.csv a
+        # directory, so opening it for writing raises IsADirectoryError after
+        # results_full.csv and results.csv were already staged.
+        (destination / ".errors.csv.tmp").mkdir()
+        with self.assertRaises(OSError):
+            bundle.finish()
+        for name in ("results_full.csv", "results.csv", "errors.csv", "orfs.fasta"):
+            self.assertFalse((destination / name).exists(), name)
+        self.assertEqual([p.name for p in destination.glob(".*.tmp")
+                          if p.name != ".errors.csv.tmp"], [])
+        metadata = json.loads((destination / "metadata.json").read_text())
+        self.assertEqual(metadata["completion"], "failed")
+        self.assertEqual(metadata["current_stage"], "output")
+        self.assertTrue(metadata["finished_at"])
+        self.assertEqual([e["stage"] for e in metadata["errors"]], ["output"])
+
+    def test_main_reports_output_failure_and_returns_one(self):
+        self.write_fasta("gene.fa")
+        pipeline = self.matched_pipeline()
+        real_open = Path.open
+
+        def failing_open(path, *args, **kwargs):
+            if path.name == ".errors.csv.tmp":
+                raise OSError("disk full")
+            return real_open(path, *args, **kwargs)
+
+        with patch("pathlib.Path.open", failing_open):
+            code, stderr = self.run_cli(pipeline, *self.arguments())
+        destination = self.root / "bundle"
+        self.assertEqual(code, 1)
+        self.assertIn("lverage: writing output failed: disk full", stderr)
+        for name in ("results_full.csv", "results.csv", "errors.csv", "orfs.fasta"):
+            self.assertFalse((destination / name).exists(), name)
+        self.assertEqual(self.tmp_files(destination), [])
+        metadata = json.loads((destination / "metadata.json").read_text())
+        self.assertEqual(metadata["completion"], "failed")
+        self.assertTrue(any(e["stage"] == "output" and "disk full" in e["error"]
+                            for e in metadata["errors"]))
 
     def test_invalid_inputs_and_existing_output_exit_two(self):
         self.write_fasta("valid.fa")

@@ -157,6 +157,8 @@ REST E-value has not been established, and identical motif results are not
 claimed. See the [V2 FASTA and CLI guide](docs/user_guide.rst) for provenance,
 local-data requirements, portable examples, output fields, selection behavior,
 and exit codes. The final output bundle contains a ten-column `results.csv`,
+a 19-column `results_full.csv` with the same rows plus BLAST hit ID, accession,
+E-value, identity and coverage, matrix ID and motif class,
 a separate `errors.csv`, candidate proteins in `orfs.fasta`, and run details
 in `metadata.json`. Results are collected in memory, ordered, and written at
 the end; applicable parent fields repeat on each motif row. See the local
