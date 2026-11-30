@@ -173,6 +173,12 @@ example `--host 0.0.0.0` lets other machines connect and exposes the results on
 the network). If the app is started without a folder, it shows a folder-path box, which
 is likewise only reachable from localhost by default.
 
+The folder may be a single run, or a parent folder holding
+`lverage.YYYYMMDD_HHMM` run folders (for example `lverage.20261130_1043`). In
+the parent case, a sidebar "Run" picker lists the runs newest first and selects
+the newest by default. This applies to the argument, `LVERAGE_GUI_OUTPUT_DIR`
+and the folder box alike.
+
 - **Results**: a filterable table (gene, search by column, "only rows with a
   motif"). Click a cell in a row to see its sequence logo and count matrix, and to
   download the motif as MEME, JASPAR or TRANSFAC, or the matrix as CSV.

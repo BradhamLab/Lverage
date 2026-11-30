@@ -8,7 +8,7 @@ import sys
 import streamlit as st
 
 from lverage.gui.bundle import (
-    BundleError, filter_rows, has_motif, load_bundle, md_text, parse_pfm,
+    BundleError, filter_rows, find_runs, has_motif, load_bundle, md_text, parse_pfm,
     resolve_output_dir, selected_row_index)
 from lverage.gui.logo import logo_svg
 from lverage.gui.motif_formats import (
@@ -254,12 +254,24 @@ def main():
         if not path:
             st.info("Enter the path of an Lverage output folder.")
             return
+    parent = None
+    runs = find_runs(path)
+    if runs:
+        parent = Path(path).resolve()
+        key = "run_choice_" + hashlib.sha1(str(parent).encode()).hexdigest()[:10]
+        with st.sidebar:
+            chosen = st.selectbox("Run", [r.name for r in runs], index=0, key=key)
+        path = str(parent / chosen)
     try:
         bundle = _cached_bundle(path, _signature(path) if Path(path).is_dir() else ())
     except BundleError as error:
         st.error(md_text(error))
         return
-    st.title(md_text(Path(path).resolve().name))
+    run_name = Path(path).resolve().name
+    if parent is not None:
+        st.title(f"{md_text(parent.name)} / {md_text(run_name)}")
+    else:
+        st.title(md_text(run_name))
     md = bundle.metadata
 
     def meta(*keys):

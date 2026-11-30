@@ -1,4 +1,7 @@
-"""Launcher: ``lverage-gui <output-dir>``."""
+"""Launcher: ``lverage-gui <output-dir>``.
+
+The folder is an Lverage output folder, or a parent folder of ``lverage.*`` run folders.
+"""
 
 import argparse
 import importlib.util
@@ -26,8 +29,12 @@ def main(argv=None):
         With code 2 if the folder does not exist or streamlit is not installed.
     """
     parser = argparse.ArgumentParser(
-        prog="lverage-gui", description="Browse an Lverage output folder.")
-    parser.add_argument("output_dir")
+        prog="lverage-gui", description="Browse an Lverage output folder, or a parent folder of "
+                    "lverage.* run folders.")
+    parser.add_argument(
+        "output_dir",
+        help="an Lverage output folder, or a parent folder holding "
+             "lverage.YYYYMMDD_HHMM run folders (the newest is shown first)")
     parser.add_argument("--port", type=int, default=None)
     parser.add_argument(
         "--host", default="localhost",

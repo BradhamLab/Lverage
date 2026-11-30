@@ -9,6 +9,7 @@ from pathlib import Path
 from lverage.cli import ERROR_HEADERS, RESULT_HEADERS
 
 EXPECTED_FILES = ("results.csv", "errors.csv", "metadata.json")
+RUN_PREFIX = "lverage."
 PFM_COLUMN = "Motif PFM JSON"
 BASES = ("A", "C", "G", "T")
 
@@ -84,6 +85,50 @@ def _read_csv(path, expected, label, warnings):
     return columns, rows
 
 
+def is_run_folder(path):
+    """Return whether a path is a folder holding at least one expected file.
+
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        Candidate output folder.
+
+    Returns
+    -------
+    bool
+        ``True`` if ``path`` is a directory containing ``results.csv``,
+        ``errors.csv`` or ``metadata.json`` as a regular file.
+    """
+    path = Path(path)
+    return path.is_dir() and any((path / name).is_file() for name in EXPECTED_FILES)
+
+
+def find_runs(path):
+    """List the ``lverage.*`` run folders inside a parent folder.
+
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        A folder that may hold run folders such as ``lverage.20261130_1043``.
+
+    Returns
+    -------
+    list of pathlib.Path
+        Direct subfolders whose name starts with ``lverage.`` and that hold an
+        expected file, sorted by name with the newest first. Empty if ``path``
+        is not a folder, is itself a run folder, or cannot be listed.
+    """
+    path = Path(path)
+    if not path.is_dir() or is_run_folder(path):
+        return []
+    try:
+        children = list(path.iterdir())
+    except OSError:
+        return []
+    runs = [c for c in children if c.name.startswith(RUN_PREFIX) and is_run_folder(c)]
+    return sorted(runs, key=lambda c: c.name, reverse=True)
+
+
 def load_bundle(path):
     """Read an output folder without modifying it.
 
@@ -105,9 +150,10 @@ def load_bundle(path):
     path = Path(path)
     if not path.is_dir():
         raise BundleError(f"Not a directory: {path}")
-    if not any((path / name).is_file() for name in EXPECTED_FILES):
+    if not is_run_folder(path):
         raise BundleError(
-            f"No results.csv, errors.csv or metadata.json found in {path}")
+            f"No results.csv, errors.csv or metadata.json found in {path}, "
+            f"and no {RUN_PREFIX}* run folders were found in it")
     bundle = Bundle(path=path)
     bundle.missing = [n for n in EXPECTED_FILES if not (path / n).is_file()]
     if (path / "results.csv").is_file():

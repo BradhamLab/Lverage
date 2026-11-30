@@ -190,6 +190,10 @@ class LverageCliTests(unittest.TestCase):
         with (output_dir / "results.csv").open(encoding="utf-8", newline="") as handle:
             return list(csv.DictReader(handle, delimiter=","))
 
+    def read_header(self, output_dir):
+        with (output_dir / "results.csv").open(encoding="utf-8", newline="") as handle:
+            return next(csv.reader(handle))
+
     def read_errors(self, output_dir):
         with (output_dir / "errors.csv").open(encoding="utf-8", newline="") as handle:
             return list(csv.DictReader(handle))
@@ -254,6 +258,7 @@ class LverageCliTests(unittest.TestCase):
         rows = self.read_rows(self.root / "no-orfs")
         self.assertEqual(code, 0)
         self.assertEqual(rows, [{h: "empty" if h == "Gene" else "" for h in RESULT_HEADERS}])
+        self.assertEqual(self.read_header(self.root / "no-orfs"), RESULT_HEADERS)
         self.assertEqual(self.read_errors(self.root / "no-orfs"), [])
         pipeline = self.make_pipeline(orfs={"ACGT": ["AAAA"]},
             domains={"AAAA": [DomainRecord("Homeobox", "PF00046.1", 0, 4)]})
@@ -324,7 +329,12 @@ class LverageCliTests(unittest.TestCase):
         self.assertEqual(rows[0]["BLAST Description"], description)
         self.assertEqual(rows[0]["Motif Name"], "TF, example")
         self.assertEqual(set(json.loads(rows[0]["Motif PFM JSON"])), set("ACGT"))
-        self.assertEqual(set(rows[0]), set(RESULT_HEADERS))
+        header = self.read_header(self.root / "bundle")
+        self.assertEqual(header, RESULT_HEADERS)
+        self.assertEqual(header, [
+            "Gene", "Ortholog Species", "BLAST Description", "Query Pfam Name",
+            "Hit Pfam Name", "Global Alignment Identity Percent", "Motif Name",
+            "JASPAR Tool DBD Identity Ratio", "Motif PFM JSON", "ORF ID"])
 
     def test_gene_motifs_rank_across_hits_with_zero_before_blank_and_genes_together(self):
         self.write_fasta("alpha.fa")

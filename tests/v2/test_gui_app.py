@@ -258,6 +258,41 @@ class AppTests(unittest.TestCase):
         self.assertEqual(values["Genes total"], "unknown")
         self.assertEqual(values["BLAST database mode"], "unknown")
 
+    def make_parent(self):
+        parent = Path(self.tempdir()) / "runs"
+        shutil.copytree(FIXTURE, parent / "lverage.20261129_0900")
+        newer = parent / "lverage.20261130_1043"
+        shutil.copytree(FIXTURE, newer)
+        with (newer / "results.csv").open(newline="", encoding="utf-8") as handle:
+            reader = csv.DictReader(handle)
+            columns = reader.fieldnames
+            rows = list(reader)
+        rows[0]["Gene"] = "NEWGENE"
+        with (newer / "results.csv").open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=columns)
+            writer.writeheader()
+            writer.writerows(rows)
+        return parent
+
+    def test_run_picker_for_parent_folder(self):
+        at = self.run_app(self.make_parent())
+        self.assertEqual(len(at.exception), 0)
+        box = [b for b in at.sidebar.selectbox if b.label == "Run"][0]
+        self.assertEqual(list(box.options),
+                         ["lverage.20261130_1043", "lverage.20261129_0900"])
+        self.assertEqual(box.value, "lverage.20261130_1043")
+        self.assertIn("lverage\\.20261130\\_1043", at.title[0].value)
+        newer_frame = table_state(at).value
+        self.assertIn("NEWGENE", set(newer_frame["Gene"]))
+        box.set_value("lverage.20261129_0900").run()
+        self.assertEqual(len(at.exception), 0)
+        self.assertIn("lverage\\.20261129\\_0900", at.title[0].value)
+        self.assertNotIn("NEWGENE", set(table_state(at).value["Gene"]))
+
+    def test_single_run_has_no_run_picker(self):
+        at = self.run_app()
+        self.assertEqual([b for b in at.sidebar.selectbox if b.label == "Run"], [])
+
     def test_switching_folder_clears_selection(self):
         from streamlit.testing.v1 import AppTest
         tmp = self.tempdir()

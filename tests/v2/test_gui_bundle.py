@@ -1,11 +1,12 @@
 import json
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
 
 from lverage.cli import ERROR_HEADERS, RESULT_HEADERS
 from lverage.gui.bundle import (
-    BundleError, filter_rows, has_motif, load_bundle, md_escape, md_text, parse_pfm,
+    BundleError, filter_rows, find_runs, has_motif, is_run_folder, load_bundle, md_escape, md_text, parse_pfm,
     selected_row_index)
 
 FIXTURE = Path(__file__).parent / "fixtures" / "gui_bundle"
@@ -55,6 +56,47 @@ class LoadBundleTests(unittest.TestCase):
             bundle = load_bundle(tmp)
         self.assertEqual(len(bundle.results), 1)
         self.assertTrue(bundle.warnings)
+
+
+class FindRunsTests(unittest.TestCase):
+    def tmp(self):
+        handle = tempfile.TemporaryDirectory()
+        self.addCleanup(handle.cleanup)
+        return Path(handle.name)
+
+    def test_run_folder_is_not_a_parent(self):
+        root = self.tmp() / "run"
+        shutil.copytree(FIXTURE, root)
+        shutil.copytree(FIXTURE, root / "lverage.20261130_1043")
+        self.assertTrue(is_run_folder(root))
+        self.assertEqual(find_runs(root), [])
+
+    def test_parent_lists_valid_runs_newest_first(self):
+        root = self.tmp()
+        shutil.copytree(FIXTURE, root / "lverage.20261129_0900")
+        shutil.copytree(FIXTURE, root / "lverage.20261130_1043")
+        (root / "lverage.empty").mkdir()
+        shutil.copytree(FIXTURE, root / "other_run")
+        (root / "lverage.20261201_0000").write_text("not a folder")
+        self.assertFalse(is_run_folder(root))
+        self.assertEqual([p.name for p in find_runs(root)],
+                         ["lverage.20261130_1043", "lverage.20261129_0900"])
+
+    def test_metadata_only_counts_as_run(self):
+        root = self.tmp()
+        Path(root, "metadata.json").write_text("{}")
+        self.assertTrue(is_run_folder(root))
+
+    def test_not_a_folder(self):
+        root = self.tmp()
+        (root / "file.txt").write_text("x")
+        self.assertEqual(find_runs(root / "nope"), [])
+        self.assertEqual(find_runs(root / "file.txt"), [])
+
+    def test_empty_parent_error_mentions_runs(self):
+        with self.assertRaises(BundleError) as ctx:
+            load_bundle(self.tmp())
+        self.assertIn("lverage.", str(ctx.exception))
 
 
 class ParsePfmTests(unittest.TestCase):
