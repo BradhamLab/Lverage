@@ -397,11 +397,12 @@ class CliRecoveryTests(unittest.TestCase):
             rows = list(csv.DictReader(handle))
         with (self.root / "out" / "results_full.csv").open(newline="") as handle:
             full = list(csv.DictReader(handle))
-        self.assertEqual(len(full), len(rows))
-        for full_row, row in zip(full, rows):
-            self.assertEqual({h: full_row[h] for h in RESULT_HEADERS}, row)
+        self.assertEqual(rows, [{h: r[h] for h in RESULT_HEADERS} for r in full if r["Motif Matrix ID"]])
+        # Row assertions use every row (the compact projection of results_full.csv).
+        self.compact_rows = rows
+        all_rows = [{h: r[h] for h in RESULT_HEADERS} for r in full]
         metadata = json.loads((self.root / "out" / "metadata.json").read_text())
-        return code, rows, metadata, stderr.getvalue()
+        return code, all_rows, metadata, stderr.getvalue()
 
     def errors(self):
         with (self.root / "out" / "errors.csv").open(newline="") as handle:
@@ -462,6 +463,7 @@ class CliRecoveryTests(unittest.TestCase):
         self.assertIn("got nan", failed[0]["Error"])
         self.assertEqual(metadata["summary"]["genes_intentionally_stopped"], 1)
         self.assertEqual(metadata["summary"]["genes_partial"], 1)
+        self.assertEqual(self.compact_rows, [])
 
     def test_species_search_failure_row(self):
         self.write("alpha.fa", "ACGTA")

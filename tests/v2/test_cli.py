@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from lverage.cli import (FULL_RESULT_HEADERS, METADATA_SCHEMA_VERSION, RESULT_HEADERS, _build_pipeline, _validate_inputs, build_parser, main)
+from lverage.cli import (FULL_RESULT_HEADERS, METADATA_SCHEMA_VERSION, RESULT_HEADERS, _build_pipeline, _is_complete, _validate_inputs, build_parser, main)
 from lverage.domain_scanner import DomainRecord, DomainScannerTemplate
 from lverage.jaspar import JasparRecord
 from lverage.motif_database import MotifDBTemplate
@@ -200,12 +200,20 @@ class LverageCliTests(unittest.TestCase):
     def read_full_header(self, output_dir):
         return self.read_header(output_dir, "results_full.csv")
 
+    def read_all_rows(self, output_dir):
+        """Every row, as the compact projection of results_full.csv.
+
+        Also checks results.csv against the projection rule on every call.
+        """
+        full = self.assert_full_matches_compact(output_dir)
+        return [{h: r[h] for h in RESULT_HEADERS} for r in full]
+
     def assert_full_matches_compact(self, output_dir):
+        """results.csv is the in-order projection of the full rows that have a motif."""
         full = self.read_full_rows(output_dir)
         compact = self.read_rows(output_dir)
-        self.assertEqual(len(full), len(compact))
-        for full_row, compact_row in zip(full, compact):
-            self.assertEqual({h: full_row[h] for h in RESULT_HEADERS}, compact_row)
+        self.assertEqual(compact,
+                         [{h: r[h] for h in RESULT_HEADERS} for r in full if r["Motif Matrix ID"]])
         return full
 
     def read_errors(self, output_dir):
@@ -248,6 +256,11 @@ class LverageCliTests(unittest.TestCase):
         self.assertEqual(metadata["results_format"], "compact-csv")
         self.assertEqual(metadata["result_columns"], RESULT_HEADERS)
         self.assertEqual(metadata["full_result_columns"], FULL_RESULT_HEADERS)
+        self.assertIn("result_row_filter", metadata)
+        self.assertEqual(
+            metadata["result_row_filter"],
+            "results.csv: only rows with a motif (Motif Matrix ID present); "
+            "results_full.csv: all rows")
         self.assertEqual(metadata["summary"]["genes_completed"], 1)
         self.assertEqual(metadata["settings"]["blast_top_n_scope"], "per-species")
 
@@ -282,6 +295,34 @@ class LverageCliTests(unittest.TestCase):
         self.assertEqual(row["Motif Matrix ID"], "MA0593.1")
         self.assertEqual(row["Motif Class"], "Homeobox")
 
+    def test_results_csv_keeps_only_motif_rows_while_full_keeps_all(self):
+        self.write_fasta("gene.fa")
+        pipeline = self.make_pipeline(
+            orfs={"ACGT": ["AAAA", "TTTTTTTT"]},
+            domains={"AAAA": [DomainRecord("Homeobox", "PF00046.1", 0, 4)],
+                     "CCCC": [DomainRecord("Homeobox", "PF00046.2", 0, 4)]},
+            orthologs=[make_ortholog(sequence="CCCC")],
+            database=StubMotifDatabase([make_motif("MA0001.1", "Example")]))
+        with stub_identities(pipeline, return_value=0.9):
+            code, _ = self.run_cli(pipeline, *self.arguments())
+        self.assertEqual(code, 0)
+        out = self.root / "bundle"
+        full = self.assert_full_matches_compact(out)
+        compact = self.read_rows(out)
+        self.assertGreater(len(compact), 0)
+        self.assertGreater(len(full), len(compact))
+        self.assertTrue(all(r["Motif Name"] for r in compact))
+        self.assertTrue(any(not r["Motif Matrix ID"] for r in full))
+
+    def test_results_csv_is_header_only_without_any_motif(self):
+        self.write_fasta("empty.fa")
+        code, _ = self.run_cli(self.make_pipeline(), *self.arguments("no-motif"))
+        self.assertEqual(code, 0)
+        out = self.root / "no-motif"
+        self.assertEqual(self.read_header(out), RESULT_HEADERS)
+        self.assertEqual(self.read_rows(out), [])
+        self.assertEqual(len(self.read_full_rows(out)), 1)
+
     def test_candidates_are_longest_first_and_shared_fasta_is_unique(self):
         self.write_fasta("alpha.fa")
         self.write_fasta("beta.fa", "TGCA")
@@ -290,7 +331,7 @@ class LverageCliTests(unittest.TestCase):
             orfs={"ACGT": ["CCC", selected, "MMMMMMMM", selected], "TGCA": [selected]},
             domains={selected: [DomainRecord("Homeobox", "PF00046.1", 0, 4)]})
         code, _ = self.run_cli(pipeline, *self.arguments())
-        rows = self.read_rows(self.root / "bundle")
+        rows = self.read_all_rows(self.root / "bundle")
         self.assertEqual(code, 0)
         alpha = [r for r in rows if r["Gene"] == "alpha"]
         self.assertEqual([r["ORF ID"] for r in alpha],
@@ -305,7 +346,7 @@ class LverageCliTests(unittest.TestCase):
     def test_no_orfs_and_no_blast_hits_are_successful_with_blank_downstream_cells(self):
         self.write_fasta("empty.fa")
         code, _ = self.run_cli(self.make_pipeline(), *self.arguments("no-orfs"))
-        rows = self.read_rows(self.root / "no-orfs")
+        rows = self.read_all_rows(self.root / "no-orfs")
         self.assertEqual(code, 0)
         self.assertEqual(rows, [{h: "empty" if h == "Gene" else "" for h in RESULT_HEADERS}])
         self.assertEqual(self.read_full_rows(self.root / "no-orfs"),
@@ -315,7 +356,7 @@ class LverageCliTests(unittest.TestCase):
         pipeline = self.make_pipeline(orfs={"ACGT": ["AAAA"]},
             domains={"AAAA": [DomainRecord("Homeobox", "PF00046.1", 0, 4)]})
         code, _ = self.run_cli(pipeline, *self.arguments("no-hits"))
-        row = self.read_rows(self.root / "no-hits")[0]
+        row = self.read_all_rows(self.root / "no-hits")[0]
         self.assertEqual(code, 0)
         self.assertEqual(row["Query Pfam Name"], "Homeobox")
         self.assertEqual(row["BLAST Description"], "")
@@ -337,6 +378,7 @@ class LverageCliTests(unittest.TestCase):
                 "NP_1", "Homeobox protein [Homo sapiens]", "Homo sapiens", 9606,
                 "CCCC", 1e-20, 0.57, 0.29, hit_id="native|NP_1|")],
             database=StubMotifDatabase([make_motif("MA0001.1", "Example")]))
+        pipeline.dbd_identity_thresh = 0.5  # 0.57 must pass so a motif row reaches results.csv
         with stub_identities(pipeline, return_value=0.57):
             code, _ = self.run_cli(pipeline, *self.arguments())
         self.assertEqual(code, 0)
@@ -377,7 +419,7 @@ class LverageCliTests(unittest.TestCase):
         pipeline = self.matched_pipeline(database)
         with stub_identities(pipeline, return_value=0.4):
             code, _ = self.run_cli(pipeline, *self.arguments())
-        rows = self.read_rows(self.root / "bundle")
+        rows = self.read_all_rows(self.root / "bundle")
         self.assertEqual(code, 0)
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["Global Alignment Identity Percent"], "40.0")
@@ -461,7 +503,7 @@ class LverageCliTests(unittest.TestCase):
         )
         with stub_identities(pipeline, return_value=0.9):
             code, _ = self.run_cli(pipeline, *self.arguments())
-        rows = self.read_rows(self.root / "bundle")
+        rows = self.read_all_rows(self.root / "bundle")
         self.assertEqual(code, 0)
         self.assertEqual([r["Gene"] for r in rows], ["alpha"] * 5 + ["beta"] * 5)
         full = self.assert_full_matches_compact(self.root / "bundle")
@@ -494,7 +536,7 @@ class LverageCliTests(unittest.TestCase):
             "CCCC": [DomainRecord("Other", "PF99999", 0, 4)]},
             orthologs=[make_ortholog(sequence="CCCC")])
         code, _ = self.run_cli(pipeline, *self.arguments())
-        rows = self.read_rows(self.root / "bundle")
+        rows = self.read_all_rows(self.root / "bundle")
         hit = next(r for r in rows if r["Hit Pfam Name"])
         self.assertEqual(code, 0)
         self.assertEqual(hit["Hit Pfam Name"], "Other")
@@ -506,7 +548,7 @@ class LverageCliTests(unittest.TestCase):
         pipeline = self.matched_pipeline()
         with stub_identities(pipeline, side_effect=RuntimeError("alignment failed")):
             code, _ = self.run_cli(pipeline, *self.arguments())
-        rows = self.read_rows(self.root / "bundle")
+        rows = self.read_all_rows(self.root / "bundle")
         self.assertEqual(code, 1)
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["Hit Pfam Name"], "Homeobox")
@@ -542,7 +584,7 @@ class LverageCliTests(unittest.TestCase):
         pipeline.domain_scanner.fail_on = "GGGG"
         with stub_identities(pipeline, return_value=0.9):
             code, _ = self.run_cli(pipeline, *self.arguments())
-        rows = self.read_rows(self.root / "bundle")
+        rows = self.read_all_rows(self.root / "bundle")
         self.assertEqual(code, 0)
         self.assertEqual(len(rows), 2)
         self.assertEqual(rows[0]["Hit Pfam Name"], "Homeobox")
@@ -563,7 +605,7 @@ class LverageCliTests(unittest.TestCase):
         pipeline.ortholog_searcher = IncrementalPartialSearcher([make_ortholog(sequence="CCCC")])
         with stub_identities(pipeline, return_value=0.9):
             code, _ = self.run_cli(pipeline, *self.arguments())
-        rows = self.read_rows(self.root / "bundle")
+        rows = self.read_all_rows(self.root / "bundle")
         # #21: the retrieved hit still gives a usable result, so the gene is
         # partial (exit 0) rather than failed.
         self.assertEqual(code, 0)
@@ -595,7 +637,7 @@ class LverageCliTests(unittest.TestCase):
             scanner_fail_on="AAAA")
         code, _ = self.run_cli(pipeline, *self.arguments())
         self.assertEqual(code, 1)
-        rows = self.read_rows(self.root / "bundle")
+        rows = self.read_all_rows(self.root / "bundle")
         self.assertEqual([r["Gene"] for r in rows], ["alpha", "beta"])
         self.assertEqual(self.read_errors(self.root / "bundle")[0]["Gene"], "alpha")
 
@@ -607,9 +649,11 @@ class LverageCliTests(unittest.TestCase):
             code, _ = self.run_cli(pipeline, *self.arguments("stopped", "--stop-after", "alignment"))
         self.assertEqual(code, 0)
         self.assertEqual(database.calls, 0)
-        rows = self.read_rows(self.root / "stopped")
+        rows = self.read_all_rows(self.root / "stopped")
         self.assertEqual(rows[0]["Global Alignment Identity Percent"], "90.0")
         self.assertEqual(rows[0]["Motif Name"], "")
+        self.assertEqual(self.read_header(self.root / "stopped"), RESULT_HEADERS)
+        self.assertEqual(self.read_rows(self.root / "stopped"), [])
         self.assertEqual(self.read_errors(self.root / "stopped"), [])
 
     def test_initialization_failure_writes_gene_rows_and_separate_errors(self):
@@ -618,7 +662,7 @@ class LverageCliTests(unittest.TestCase):
         with patch("lverage.cli._build_pipeline", side_effect=RuntimeError("setup failed")):
             with redirect_stderr(io.StringIO()):
                 code = main(self.arguments())
-        rows = self.read_rows(self.root / "bundle")
+        rows = self.read_all_rows(self.root / "bundle")
         errors = self.read_errors(self.root / "bundle")
         self.assertEqual(code, 1)
         self.assertEqual([r["Gene"] for r in rows], ["alpha", "beta"])
@@ -720,6 +764,11 @@ class LverageCliTests(unittest.TestCase):
         self.input_dir.joinpath("valid.fa").unlink()
         with redirect_stderr(io.StringIO()):
             self.assertEqual(main(self.arguments("missing-input")), 2)
+
+    def test_is_complete_requires_a_non_blank_motif_id(self):
+        for value in ("", "  ", None):
+            self.assertFalse(_is_complete({"Motif Matrix ID": value}), repr(value))
+        self.assertTrue(_is_complete({"Motif Matrix ID": "MA0593.1"}))
 
     def test_parser_requires_output_dir_and_supports_stop_after(self):
         args = self.arguments("parsed", "--stop-after", "alignment")

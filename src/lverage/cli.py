@@ -94,13 +94,14 @@ def build_parser():
             "results.csv, results_full.csv, errors.csv, orfs.fasta, and metadata.json."
         ),
         epilog=(
-            "results.csv has ten columns ordered by gene and supporting evidence. "
+            "results.csv has ten columns ordered by gene and supporting evidence, "
+            "and holds only rows where a motif was found. "
             "results_full.csv has 19 columns (adding BLAST hit ID, accession, "
-            "E-value, identity and coverage, matrix ID and motif class) with the "
-            "same rows as results.csv. "
+            "E-value, identity and coverage, matrix ID and motif class) and holds "
+            "every row, including incomplete rows and unselected ORFs. "
             "errors.csv holds execution diagnostics. Every row "
-            "repeats its applicable supporting fields; blank cells mean "
-            "unavailable or not reached. --stop-after alignment "
+            "repeats its applicable supporting fields; in results_full.csv, blank "
+            "cells mean unavailable or not reached. --stop-after alignment "
             "is an intentional pre-JASPAR stop. A failing fragment, ORF, BLAST hit, "
             "species search or domain pair is skipped and listed; a gene that still "
             "produced a usable result is 'partial'. Exit 0 means every gene completed, "
@@ -121,7 +122,7 @@ def build_parser():
     parser.add_argument("--refresh-blast-db", action="store_true", help="rebuild the cached per-species BLAST databases even if valid ones exist")
     parser.add_argument("--species-map", required=True, metavar="JSON", help="JSON mapping species names to NCBI tax IDs")
     parser.add_argument("--pfam-db", required=True, metavar="DIR", help="local PfamScan database directory")
-    parser.add_argument("--output-dir", required=True, metavar="DIR", help="new directory for results.csv (10 columns), results_full.csv (19 columns, same rows), errors.csv, orfs.fasta, and metadata.json")
+    parser.add_argument("--output-dir", required=True, metavar="DIR", help="new directory for results.csv (10 columns), results_full.csv (19 columns, every row; results.csv keeps only rows with a motif), errors.csv, orfs.fasta, and metadata.json")
     parser.add_argument("--blastp", default="blastp", metavar="EXE", help="blastp executable name or path")
     parser.add_argument("--blastdbcmd", default="blastdbcmd", metavar="EXE", help="blastdbcmd executable name or path")
     parser.add_argument("--makeblastdb", default="makeblastdb", metavar="EXE", help="makeblastdb executable, used to build per-species databases")
@@ -673,6 +674,11 @@ def _error_rows(events, sequence_ids):
         }
 
 
+def _is_complete(row):
+    """A row is complete when a motif was found."""
+    return bool(str(row.get("Motif Matrix ID") or "").strip())
+
+
 class _Bundle:
     def __init__(self, destination, metadata):
         self.path = destination
@@ -703,7 +709,7 @@ class _Bundle:
         for gene, events in grouped_events.items():
             rows.extend(_grouped_result_rows(gene, events, self.sequence_ids))
         errors = list(_error_rows(self.events, self.sequence_ids))
-        compact = [{header: row[header] for header in RESULT_HEADERS} for row in rows]
+        compact = [{header: row[header] for header in RESULT_HEADERS} for row in rows if _is_complete(row)]
         outputs = [
             ("results_full.csv", lambda path: self._write_csv(path, FULL_RESULT_HEADERS, rows)),
             ("results.csv", lambda path: self._write_csv(path, RESULT_HEADERS, compact)),
@@ -857,11 +863,12 @@ def _metadata(args, inputs, species_path, species_map=None, blast_databases=None
         "sequence_id_convention": "orf_<full lowercase SHA-256 of ASCII protein sequence>; identical sequences share one FASTA record; table rows retain per-gene associations",
         "result_columns": RESULT_HEADERS.copy(),
         "full_result_columns": FULL_RESULT_HEADERS.copy(),
+        "result_row_filter": "results.csv: only rows with a motif (Motif Matrix ID present); results_full.csv: all rows",
         "result_row_order": "gene filename ascending; JASPAR Tool DBD Identity Ratio descending within each gene; blank ratios last; stable ties preserve evidence order",
         "error_columns": ERROR_HEADERS.copy(),
         "limitations": [
             "Results and errors are collected in memory and written after processing, including handled gene failures. An abrupt process termination may leave no final CSV or FASTA.",
-            "The compact CSV (results.csv) omits matrix IDs and BLAST statistics; results_full.csv includes them. Neither file has domain coordinates; distinct versions and occurrences can produce identical-looking rows. Rows are not deduplicated.",
+            "The compact CSV (results.csv) lists only rows with a motif and omits matrix IDs and BLAST statistics; results_full.csv lists every row and includes them. Neither file has domain coordinates; distinct versions and occurrences can produce identical-looking rows. Rows are not deduplicated.",
         ],
     }
 

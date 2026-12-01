@@ -22,7 +22,7 @@ import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
 
-from lverage.cli import main
+from lverage.cli import RESULT_HEADERS, main
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "fasta" / "valid"
@@ -52,8 +52,12 @@ class RealToolAlignmentTests(unittest.TestCase):
             self.assertEqual(code, 0, stderr.getvalue())
             with (output / "errors.csv").open(encoding="utf-8", newline="") as handle:
                 self.assertEqual(list(csv.DictReader(handle)), [])
-            with (output / "results.csv").open(encoding="utf-8", newline="") as handle:
+            with (output / "results_full.csv").open(encoding="utf-8", newline="") as handle:
                 rows = list(csv.DictReader(handle))
+            with (output / "results.csv").open(encoding="utf-8", newline="") as handle:
+                reader = csv.reader(handle)
+                self.assertEqual(next(reader), RESULT_HEADERS)
+                self.assertEqual(list(reader), [])
             for value in filter(None, (row["Global Alignment Identity Percent"] for row in rows)):
                 number = float(value)
                 self.assertTrue(math.isfinite(number) and 0 <= number <= 100, value)
