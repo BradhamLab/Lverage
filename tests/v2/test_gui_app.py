@@ -350,7 +350,9 @@ class LauncherTests(unittest.TestCase):
 
     def test_success_path(self):
         from lverage.gui.__main__ import main
-        with patch("lverage.gui.__main__.subprocess.run") as run:
+        # Pretend streamlit is installed so the test also runs without the gui extra.
+        with patch("importlib.util.find_spec", return_value=object()), \
+                patch("lverage.gui.__main__.subprocess.run") as run:
             run.return_value.returncode = 0
             code = main([str(FIXTURE), "--port", "8600"])
         self.assertEqual(code, 0)
@@ -362,7 +364,8 @@ class LauncherTests(unittest.TestCase):
 
     def test_custom_host(self):
         from lverage.gui.__main__ import main
-        with patch("lverage.gui.__main__.subprocess.run") as run:
+        with patch("importlib.util.find_spec", return_value=object()), \
+                patch("lverage.gui.__main__.subprocess.run") as run:
             run.return_value.returncode = 0
             main([str(FIXTURE), "--host", "0.0.0.0"])
         cmd = run.call_args[0][0]
