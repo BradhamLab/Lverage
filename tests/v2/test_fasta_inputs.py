@@ -222,7 +222,8 @@ class ValidFastaThroughAlignmentTests(CliHarness):
         code, stderr, _ = self.run_cli("--stop-after", "alignment")
         self.assertEqual(code, 0, stderr)
         self.assertEqual(self.errors(), [])
-        rows = self.read_csv("results.csv")
+        self.assertEqual(self.read_csv("results.csv"), [])  # --stop-after alignment: no motif rows
+        rows = self.read_csv("results_full.csv")
         genes = {Path(name).stem for name in self.GENE_FIXTURES}
         self.assertEqual({row["Gene"] for row in rows}, genes)
         for gene in genes:
@@ -246,7 +247,7 @@ class ValidFastaThroughAlignmentTests(CliHarness):
         self.add(*(VALID / name for name in self.GENE_FIXTURES), VALID / "random_nucleotides.fa")
         code, stderr, _ = self.run_cli("--stop-after", "alignment")
         self.assertEqual(code, 0, stderr)
-        values = [row["Global Alignment Identity Percent"] for row in self.read_csv("results.csv")]
+        values = [row["Global Alignment Identity Percent"] for row in self.read_csv("results_full.csv")]
         for value in filter(None, values):
             number = float(value)
             self.assertTrue(math.isfinite(number) and 0 <= number <= 100, value)
@@ -256,7 +257,7 @@ class ValidFastaThroughAlignmentTests(CliHarness):
         code, stderr, _ = self.run_cli("--stop-after", "alignment")
         self.assertEqual(code, 0, stderr)
         self.assertEqual(self.errors(), [])
-        rows = self.read_csv("results.csv")
+        rows = self.read_csv("results_full.csv")
         self.assertTrue(rows)
         self.assertTrue(all(row["Gene"] == "random_nucleotides" for row in rows))
         self.assertTrue(all(not row["Query Pfam Name"] and not row["Global Alignment Identity Percent"]

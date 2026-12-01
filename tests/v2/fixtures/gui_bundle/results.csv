@@ -1,0 +1,7 @@
+Gene,Ortholog Species,BLAST Description,Query Pfam Name,Hit Pfam Name,Global Alignment Identity Percent,Motif Name,JASPAR Tool DBD Identity Ratio,Motif PFM JSON,ORF ID
+GENE1,Danio rerio,zinc finger protein,zf-C2H2,zf-C2H2,88.5,MA0001.1,0.95,"{""A"":[10,0,0,5],""C"":[0,10,0,5],""G"":[0,0,10,0],""T"":[0,0,0,0]}",orf1
+GENE1,Mus musculus,zinc finger protein,zf-C2H2,zf-C2H2,70.0,MA0002.2,0.80,"{""A"":[12.0,1.0,0.0],""C"":[0.0,2.0,1.0],""G"":[1.0,9.0,0.0],""T"":[0.0,1.0,12.0]}",orf1
+GENE1,,hypothetical protein,zf-C2H2,zf-C2H2,60.0,MA0003.1,0.55,"{""A"":[10,0,0,5],""C"":[0,10,0,5],""G"":[0,0,10,0],""T"":[0,0,0,0]}",orf1
+GENE1,Danio rerio,no domain hit,zf-C2H2,,,,,,orf1
+GENE2,Homo sapiens,homeobox protein,Homeobox,Homeobox,91.0,MA0004.1,0.90,"{""A"":[10,0,0,5],""C"":[0,10,0,5],""G"":[0,0,10,0],""T"":[0,0,0,0]}",orf2
+GENE2,Homo sapiens,homeobox protein,Homeobox,Homeobox,91.0,MA0004.1,0.90,"{""A"":[10,0,0,5],""C"":[0,10,0,5],""G"":[0,0,10,0],""T"":[0,0,0,0]}",orf2
