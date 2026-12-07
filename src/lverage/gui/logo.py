@@ -13,7 +13,7 @@ _CAP = 0.72
 _FONT_SIZE = 100
 
 
-def logo_svg(pfm, *, column_width=40, height=200, max_height=None):
+def logo_svg(pfm, *, column_width=40, height=200, max_height=None, colors=None):
     """Render a sequence logo as an SVG string.
 
     Parameters
@@ -27,12 +27,15 @@ def logo_svg(pfm, *, column_width=40, height=200, max_height=None):
     max_height : int, optional
         If given, the SVG fills its container width but is at most this many
         pixels tall, and is laid out as a block to avoid a baseline gap.
+    colors : mapping of str to str, optional
+        Fill colour for each of A, C, G and T; defaults to ``COLOURS``.
 
     Returns
     -------
     str
         The ``<svg>`` markup.
     """
+    palette = COLOURS if colors is None else colors
     probs = probabilities(pfm)
     ic = information_content(pfm)
     width = _LEFT + column_width * pfm.width + 10
@@ -72,7 +75,7 @@ def logo_svg(pfm, *, column_width=40, height=200, max_height=None):
                 f'<text transform="translate({x0 + column_width / 2:.2f},{y:.2f}) '
                 f'scale({sx:.4f},{sy:.4f})" font-family="Arial, Helvetica, sans-serif" '
                 f'font-weight="bold" font-size="{_FONT_SIZE}" text-anchor="middle" '
-                f'fill="{COLOURS[b]}" data-base="{b}" data-height="{h:.3f}">{b}</text>')
+                f'fill="{palette.get(b, COLOURS[b])}" data-base="{b}" data-height="{h:.3f}">{b}</text>')
             y -= h
         out.append("</g>")
         out.append(f'<text x="{x0 + column_width / 2:.2f}" y="{base_y + 16}" font-size="11" '

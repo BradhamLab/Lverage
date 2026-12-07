@@ -164,26 +164,55 @@ in `metadata.json`. Results are collected in memory, ordered, and written at
 the end; applicable parent fields repeat on each motif row. See the local
 BLAST database instructions above for database setup.
 
+Instead of `--output-dir DIR`, `--runs-dir PARENT [--run-name NAME]` creates the
+run folder `PARENT/NAME` (default name `lverage.YYYYMMDD_HHMM`; letters, digits,
+`.`, `_` and `-`, starting with a letter or digit). `lverage rename-run RUN_DIR
+NEW_NAME` renames a finished run; only the user who submitted it can.
+
 ## Viewing results (GUI)
 
-An optional read-only viewer lets you browse a finished output folder without
-touching the CSVs. Install it with `pip install -e '.[gui]'`, then run
-`lverage-gui <output-dir>` (or `python -m lverage.gui <output-dir>`). It never
-writes into the folder.
+An optional viewer lets you browse a finished output folder without touching
+the CSVs. Install it with `pip install -e '.[gui]'` (Streamlit 1.51 or newer),
+then run `lverage-gui <output-dir>` (or `python -m lverage.gui <output-dir>`).
+It only reads the folder, with one exception: renaming a run (below) changes the
+folder name and `metadata.json`, and nothing else.
 It listens on localhost only; pass `--host HOST` to change the address (for
 example `--host 0.0.0.0` lets other machines connect and exposes the results on
 the network). If the app is started without a folder, it shows a folder-path box, which
 is likewise only reachable from localhost by default.
 
-The folder may be a single run, or a parent folder holding
-`lverage.YYYYMMDD_HHMM` run folders (for example `lverage.20261130_1043`). In
-the parent case, a sidebar "Run" picker lists the runs newest first and selects
-the newest by default. This applies to the argument, `LVERAGE_GUI_OUTPUT_DIR`
-and the folder box alike.
+The folder may be a single run, or a parent folder holding run folders with any
+names (for example `lverage.20261130_1043` or `HoxA13_test`). In the parent
+case, a sidebar "Run" picker lists the runs newest first (by `started_at` in
+`metadata.json`) and selects the newest by default. This applies to the
+argument, `LVERAGE_GUI_OUTPUT_DIR` and the folder box alike.
 
-- **Results**: a filterable table (gene, search by column, "only rows with a
-  motif"). Click a cell in a row to see its sequence logo and count matrix, and to
-  download the motif as MEME, JASPAR or TRANSFAC, or the matrix as CSV.
+The sidebar "Rename run" expander renames the selected run. Only the user who
+submitted the run (`submitted_by` in `metadata.json`; for older runs, the owner
+of the folder) can rename it, and a run still in progress cannot be renamed. The
+GUI checks the OS user the GUI server runs as, so with `--host 0.0.0.0` other
+people who reach the server act as that user. This check prevents accidental
+renames of other people's runs; it is not a security boundary, because anyone
+with write access to the folder can still move it. A rename lasts only for the
+session in the GUI: other open tabs, and a `lverage-gui` restarted with the old
+path, still point at the old folder, so use the new path or open the parent
+folder.
+
+The GUI follows your system or browser light/dark setting (and you can switch it
+in Streamlit's Settings menu), uses the Lverage logo colours, and draws sequence
+logos in colour-blind-safe colours by default; "Logo colours" in the sidebar
+switches to the classic A/C/G/T colours. It also respects the high-contrast,
+forced-colours and reduced-motion settings of your system.
+
+- **Overview** (the first screen): a spoke wheel of motifs per gene, a flow chart
+  from query species (or gene) to DBD family to motif, and a per-gene ledger of
+  BLAST hits reaching each stage. See the [user guide](docs/user_guide.rst).
+- **Results tables**: a filterable table of `results.csv` or, when it is present,
+  `results_full.csv` (toggle between them). Filters cover gene, search by column,
+  "only rows with a motif" and, for the full file, numeric ranges. Click a cell in a
+  row to see its sequence logo and count matrix, and to download the motif as MEME,
+  JASPAR or TRANSFAC, or the matrix as CSV. The filtered table can be downloaded as
+  CSV.
 - **Errors**: the contents of `errors.csv`, with gene and text filters.
 - **Run info**: completion status, gene counts, settings and the raw
   `metadata.json`.
