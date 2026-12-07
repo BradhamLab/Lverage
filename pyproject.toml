@@ -18,8 +18,10 @@ dependencies = [
 
 [project.scripts]
 lverage = "lverage.cli:main"
+lverage-gui = "lverage.gui.__main__:main"
 
 [project.optional-dependencies]
+gui = ["streamlit>=1.49"]
 docs = [
     "numpydoc>=1.10",
     "pydata-sphinx-theme>=0.16",

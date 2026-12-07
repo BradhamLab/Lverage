@@ -97,7 +97,9 @@ Required options are ``--input-dir``, ``--species-map``, ``--pfam-db``, and
 ``--output-dir``. ``--blast-db PREFIX`` selects a single combined BLAST
 database; without it Lverage uses one cached database per species (see
 `Local BLAST databases`_). The output directory must be new. It
-contains four files: ``results.csv`` contains the scientific results,
+contains five files: ``results.csv`` contains the compact scientific
+results (only rows where a motif was found), ``results_full.csv`` contains every
+row with 19 columns,
 ``errors.csv`` contains execution diagnostics, ``orfs.fasta`` stores each
 unique candidate protein sequence once, and ``metadata.json`` records run
 settings and summaries. Optional executable
@@ -293,11 +295,12 @@ Each skipped item is listed as a row in ``errors.csv`` with its stage and
 whatever identifying context is available (ORF ID, BLAST hit, Pfam names; a
 skipped sequence fragment's number is prefixed to the error), as an entry with
 ``"status": "skipped"`` in ``metadata.json`` ``errors``, and as a
-``lverage: skipped ...`` line on standard error. ``results.csv`` keeps only
-the evidence that was produced. A gene with skipped items is **partial** when
-it still produced a usable result, meaning at least one domain pair at or
-above the identity threshold; it counts in ``summary.genes_partial`` as well
-as in ``genes_completed`` or ``genes_intentionally_stopped``. Otherwise it is
+``lverage: skipped ...`` line on standard error. ``results_full.csv`` keeps only
+the evidence that was produced, and ``results.csv`` only its motif rows. A gene
+with skipped items is **partial** when it still produced a usable result,
+meaning at least one domain pair at or above the identity threshold; it counts
+in ``summary.genes_partial`` as well as in ``genes_completed`` or
+``genes_intentionally_stopped``. Otherwise it is
 **failed**, because a skipped item may explain the missing result: it counts
 in ``genes_failed``, gets a ``"status": "failed"`` entry in ``errors`` and the
 run exits
@@ -313,7 +316,11 @@ spent in each stage's tool calls (``orf``, ``query_pfam``, ``blast``,
 the ``total`` for the gene.
 
 ``results.csv`` is a comma-separated UTF-8 table with exactly ten columns,
-in this order:
+in this order. It lists only rows where a motif was found (a non-empty ``Motif
+Matrix ID`` in ``results_full.csv``). A gene with no motif, or a run with
+``--stop-after alignment``, has no rows in ``results.csv``; see
+``results_full.csv`` and ``errors.csv`` instead. With no motif at all the file
+contains only the header.
 
 .. list-table:: Results columns
    :header-rows: 1
@@ -334,7 +341,8 @@ in this order:
      - Pfam domain detected in the BLAST-hit protein.
    * - Global Alignment Identity Percent
      - Exact amino-acid matches divided by all columns, including gaps, in
-       the global alignment of the paired Pfam domains, multiplied by 100.
+       the global alignment of the paired Pfam domains, multiplied by 100 and
+       rounded to 4 decimals.
        Values below the configured threshold are also retained.
    * - Motif Name
      - Name of the retained JASPAR profile resolved from the local database.
@@ -365,8 +373,9 @@ Every applicable supporting field is repeated on each motif row. Associations
 are taken from the actual query and hit domains, not inferred from matching
 names or from preceding spreadsheet rows.
 
-Completed earlier evidence remains visible when there is no downstream result:
-for example, an alignment below threshold retains its identity percentage and
+The following applies to ``results_full.csv``; ``results.csv`` omits these
+rows. Completed earlier evidence remains visible when there is no downstream
+result: for example, an alignment below threshold retains its identity percentage and
 has blank motif fields. A failed hit-domain scan keeps the available BLAST
 fields and leaves the hit-domain and later fields blank. A hit domain without
 a matching query domain has a blank query-domain field. ORFs without further
@@ -374,19 +383,77 @@ evidence still have a row with their gene and ORF ID; a gene with no ORFs has
 only its gene filled in. Candidate export does not run downstream analysis on
 unselected candidates.
 
-There are no status, error, or outcome columns in this table. A blank cell
-means that value was unavailable or that stage did not produce a result;
-blanks alone do not distinguish an unexamined candidate, biological no-hit,
+There are no status, error, or outcome columns in these tables. In
+``results_full.csv`` a blank cell means that value was unavailable or that stage
+did not produce a result; blanks alone do not distinguish an unexamined candidate, biological no-hit,
 intentional stop, and execution failure. Do not forward-fill them. Consult
 ``errors.csv`` for execution failures and ``metadata.json`` for run completion
 and settings. Biological no-hits are not execution errors.
 
-The compact table intentionally omits matrix IDs, domain coordinates, candidate
+The compact table intentionally omits matrix IDs, BLAST statistics (both are in
+``results_full.csv``), domain coordinates, candidate
 order numbers, and selection flags. Different exact matrix versions or domain
 occurrences can therefore produce identical-looking rows. They are preserved
 as distinct results, not deduplicated. Versioned matrix IDs are still resolved
 exactly during inference, with no fallback to another version, but cannot be
 reconstructed from the exported motif name alone.
+
+``results_full.csv`` is written on every run alongside ``results.csv``. It holds
+every row, including unselected ORFs and rows that stopped at any stage, and it
+has exactly 19 columns in this order. Every ``results.csv`` row equals the
+projection onto the compact columns of a ``results_full.csv`` row that has a
+motif, in the same order. Every ``results.csv`` column is also present, so the
+full table is a superset of the compact columns. Percent
+columns are 100 x the ratio rounded to 4 decimals; the ratio columns hold the
+exact values. Cells are blank where a value is unavailable or the stage
+was not reached; for a hit whose retrieval failed, BLAST statistics are filled
+only when the retrieval event carries them. It has no status, error, or outcome
+columns.
+
+.. list-table:: Full results columns
+   :header-rows: 1
+   :widths: 35 65
+
+   * - Column
+     - Meaning
+   * - Gene
+     - Input FASTA filename without its extension.
+   * - ORF ID
+     - ``orf_`` followed by the full SHA-256 of the candidate protein sequence.
+   * - Query Pfam Name
+     - Pfam domain detected in the candidate ORF protein.
+   * - BLAST Hit ID
+     - Hit identifier reported by BLAST; for a hit whose retrieval failed, taken from the retrieval event when present.
+   * - BLAST Accession
+     - Accession of the BLAST hit protein.
+   * - BLAST Description
+     - Description of the local protein BLAST hit.
+   * - Ortholog Species
+     - Species assigned to the BLAST hit.
+   * - BLAST E-value
+     - E-value of the BLAST hit.
+   * - BLAST Identity Ratio
+     - BLAST identity on a 0 to 1 scale.
+   * - BLAST Identity Percent
+     - BLAST identity ratio multiplied by 100, rounded to 4 decimals.
+   * - Query Coverage Ratio
+     - Fraction of the query covered by the BLAST alignment, 0 to 1.
+   * - Query Coverage Percent
+     - Query coverage ratio multiplied by 100, rounded to 4 decimals.
+   * - Hit Pfam Name
+     - Pfam domain detected in the BLAST-hit protein.
+   * - Global Alignment Identity Percent
+     - As in ``results.csv``.
+   * - Motif Matrix ID
+     - JASPAR matrix ID with version, for example ``MA0593.1``.
+   * - Motif Name
+     - As in ``results.csv``.
+   * - Motif Class
+     - JASPAR motif class of the retained profile.
+   * - JASPAR Tool DBD Identity Ratio
+     - As in ``results.csv``.
+   * - Motif PFM JSON
+     - As in ``results.csv``.
 
 ``errors.csv`` contains only events with an execution error, with these columns:
 ``Gene``, ``ORF ID``, ``Stage``, ``BLAST Hit ID``, ``BLAST Accession``,
@@ -394,7 +461,8 @@ reconstructed from the exported motif name alone.
 Identifying context is included when available. Retrieval diagnostics include
 failed attempts even when a subsequent attempt recovers the protein. A run
 without recorded errors produces a header-only error file. Error messages do
-not create additional diagnostic-only rows in ``results.csv``.
+not create additional diagnostic-only rows in ``results.csv`` or
+``results_full.csv``.
 
 ``orfs.fasta`` stores each unique discovered candidate protein once under its
 full-sequence SHA-256 identifier. Identical proteins share a FASTA record;
@@ -408,8 +476,11 @@ not exported in the compact table. Its equivalence to the former REST E-value
 has not been established; identical results between those services are not
 claimed. The aligned domain sequences are not exported.
 
-Metadata schema version 3 identifies this layout with
-``results_format="compact-csv"`` and lists both CSV column sets. This replaces
+Metadata schema version 4 identifies this layout with
+``results_format="compact-csv"`` (describing ``results.csv``), lists the compact
+columns in ``result_columns``, the 19 columns of ``results_full.csv`` in
+``full_result_columns``, and the error columns, and ``result_row_filter``
+describes which rows each results file holds. This replaces
 the wider grouped CSV layout.
 ``settings.blast_top_n`` counts hits per species (``blast_top_n_scope``).
 ``settings.blast_dbsize`` records the ``-dbsize`` given to per-species blastp
@@ -425,9 +496,14 @@ commas, quotation marks, or line breaks follow standard CSV quoting rules.
 sequence-ID conventions, known tool versions (unknown versions are reported as
 ``unknown``), and completion/failure summaries. Progress metadata is updated
 during execution. Scientific evidence and diagnostics are accumulated in memory,
-ordered, and written to ``results.csv`` and ``errors.csv`` after processing all
-genes. ``orfs.fasta`` is also written at that point. Each CSV is published via
-a temporary file and atomic replacement. Execution failures are caught per
+ordered, and written to ``results_full.csv``, ``results.csv`` and
+``errors.csv`` after processing all genes, together with ``orfs.fasta``. Every
+output is first written to a temporary file, and the files are published
+together only when all of them were written. A bundle is complete only when
+``metadata.json`` says ``completed`` (or ``intentionally-stopped``) with
+``finished_at`` set. If writing the outputs fails, no result file is published,
+``completion`` is ``failed``, and the error is listed in ``errors`` under stage
+``output``. Execution failures are caught per
 gene; processing continues to the other genes and the final files include
 completed evidence from failed genes. This is not checkpoint/resume or crash
 recovery: forcibly terminating the process may leave progress metadata without
@@ -435,7 +511,8 @@ final CSV or FASTA files.
 
 Use ``--stop-after alignment`` for pre-JASPAR validation. This intentional stop
 does not call JASPAR and does not require the JASPAR options or data; it is not
-a failure. Exit status ``0`` means every gene completed, stopped
+a failure. Its rows appear only in ``results_full.csv``, and ``results.csv``
+has the header only. Exit status ``0`` means every gene completed, stopped
 intentionally, ended in a biological no-hit or was partial; ``2`` means
 preflight validation failure (including an invalid numeric option such as
 ``--identity-threshold nan``); ``1`` means at least one gene failed, with

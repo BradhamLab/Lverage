@@ -1,0 +1,3 @@
+Gene,ORF ID,Stage,BLAST Hit ID,BLAST Accession,Query Pfam Name,Hit Pfam Name,Attempted Identifier,Error
+GENE1,orf1,retrieval,hit1,XP_000001,zf-C2H2,,,Could not fetch sequence
+GENE2,orf2,jaspar,hit2,XP_000002,Homeobox,Homeobox,MA0004.1,No prediction
