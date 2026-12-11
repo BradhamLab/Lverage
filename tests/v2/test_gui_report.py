@@ -32,6 +32,17 @@ class ReportTests(unittest.TestCase):
         self.assertIn('id="lv-table"', html)
         self.assertIn('id="lv-side"', html)
 
+    def test_compare_and_ticked_downloads_are_offered(self):
+        html = report.build_report(FIXTURE)
+        for element in ('id="lv-compare-btn"', 'id="lv-compare"', 'id="lv-csv"', 'id="lv-xlsx"',
+                        'id="lv-tick-csv"', 'id="lv-tick-xlsx"'):
+            self.assertIn(element, html)
+        self.assertIn("Add to Comparison (0)", html)
+        # the Excel file is written in the page: a zip with the workbook parts
+        for part in ("[Content_Types].xml", "xl/workbook.xml", "xl/worksheets/sheet1.xml",
+                     "xl/styles.xml"):
+            self.assertIn(part, html)
+
     def test_rows_carry_species_and_class_without_pfm(self):
         data = embedded_rows(report.build_report(FIXTURE))
         self.assertNotIn("Motif PFM JSON", data["columns"])

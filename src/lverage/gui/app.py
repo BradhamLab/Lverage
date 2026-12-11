@@ -329,7 +329,73 @@ def _results_tab(bundle, logo_colours, pins=()):
         _excel_button(rows, indices, columns, logo_colours, f"{stem}_filtered.xlsx",
                       "results_excel_" + digest)
     _table_with_panels(rows, columns, indices, (str(bundle.path), choice),
-                       INDICES_STATE_KEY, logo_colours)
+                       INDICES_STATE_KEY, logo_colours, stem=stem)
+
+
+TICKED_STATE_KEY = "_ticked_rows"       # identities of the ticked rows, shared by all tables
+TICK_TABLES_STATE_KEY = "_tick_tables"  # state_key -> (table key, identities, rows last set)
+# Columns that results.csv and results_full.csv share, so a row ticked in one table can be
+# found in the other.
+IDENTITY_COLUMNS = ("Gene", "ORF ID", "Ortholog Species", "BLAST Description",
+                    "Query Pfam Name", "Hit Pfam Name", GLOBAL_COLUMN, "Motif Name",
+                    RATIO_COLUMN)
+
+
+def _normal(value):
+    text = str(value if value is not None else "").strip()
+    try:
+        return repr(round(float(text), 6))
+    except ValueError:
+        return text
+
+
+def row_identities(rows):
+    """Return an identity per row that matches the same result row in the other file.
+
+    The shared columns, with numbers normalised, plus which repeat of those values the
+    row is in its file (rows can differ only in columns the other file lacks).
+    """
+    seen, out = {}, []
+    for row in rows:
+        values = tuple(_normal(row.get(c)) for c in IDENTITY_COLUMNS)
+        count = seen.get(values, 0)
+        seen[values] = count + 1
+        out.append(values + (count,))
+    return out
+
+
+def _sync_ticks():
+    """Fold tick changes made in any table since the last run into the shared set.
+
+    Runs before any table is drawn, so every table can then show the same ticks.
+    """
+    ticked = st.session_state.setdefault(TICKED_STATE_KEY, set())
+    for state_key, (key, idents, last) in list(
+            st.session_state.get(TICK_TABLES_STATE_KEY, {}).items()):
+        state = st.session_state.get(key)
+        if state is None:
+            continue
+        rows = [p for p in state["selection"]["rows"] if 0 <= p < len(idents)]
+        if sorted(rows) == sorted(last):
+            continue
+        ticked.difference_update(idents[p] for p in set(last) - set(rows))
+        ticked.update(idents[p] for p in rows)
+        st.session_state[TICK_TABLES_STATE_KEY][state_key] = (key, idents, rows)
+
+
+def _apply_ticks(state_key, key, idents):
+    """Tick the table's rows that are in the shared set; return their positions."""
+    ticked = st.session_state.setdefault(TICKED_STATE_KEY, set())
+    rows = [p for p, ident in enumerate(idents) if ident in ticked]
+    state = st.session_state.get(key)
+    current = None if state is None else list(state["selection"]["rows"])
+    if current is not None and sorted(current) != rows:
+        chosen = state["selection"]
+        st.session_state[key] = {"selection": {"rows": rows,
+                                               "columns": list(chosen.get("columns", [])),
+                                               "cells": list(chosen.get("cells", []))}}
+    st.session_state.setdefault(TICK_TABLES_STATE_KEY, {})[state_key] = (key, idents, rows)
+    return rows
 
 
 def _start_compare(entries):
@@ -397,19 +463,25 @@ def _compact_with_evalues(bundle):
     return with_evalues(bundle.results, bundle.result_columns, bundle.full_rows)
 
 
-def _excel_button(rows, indices, columns, logo_colours, file_name, key):
+def _excel_button(rows, indices, columns, logo_colours, file_name, key,
+                  label="Download Excel", disabled=False):
     """Offer the rows as an Excel workbook with a motif logo picture in each row."""
     chosen = list(indices)
     st.download_button(
-        "Download Excel",
+        label,
         lambda: rows_to_xlsx(rows, chosen, ordered_columns(columns), logo_colours),
         file_name=file_name,
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        key=key, width="stretch", help="Each row has its motif logo as a picture.")
+        key=key, width="stretch", disabled=disabled,
+        help="Each row has its motif logo as a picture.")
 
 
-def _table_with_panels(rows, columns, indices, key_parts, state_key, logo_colours):
+def _table_with_panels(rows, columns, indices, key_parts, state_key, logo_colours,
+                       download_columns=None, stem="results"):
     """Show the rows as a selectable table beside the motif and matrix panels.
+
+    The ticked rows can be added to the comparison or downloaded on their own, with
+    ``download_columns`` (default: the shown columns) in the files named from ``stem``.
 
     ``key_parts`` identify the table's source; with the indices they make the table
     key, so a new source or filter result starts with nothing selected.
@@ -422,6 +494,8 @@ def _table_with_panels(rows, columns, indices, key_parts, state_key, logo_colour
         # Also covers reruns interrupted before the old widget was cleaned up.
         st.session_state.pop(previous, None)
     st.session_state[state_key] = key
+    every = row_identities(rows)
+    default = _apply_ticks(state_key, key, [every[i] for i in indices])
     with left:
         event = st.dataframe(
             _to_frame(rows, indices, columns), on_select="rerun",
@@ -432,14 +506,28 @@ def _table_with_panels(rows, columns, indices, key_parts, state_key, logo_colour
                     "JASPAR IR", help="JASPAR Tool DBD Identity Ratio"),
                 GLOBAL_COLUMN: st.column_config.NumberColumn(
                     "Global ID %", help="Global Alignment Identity Percent")},
-            width="stretch", height=TABLE_HEIGHT, key=key)
+            width="stretch", height=TABLE_HEIGHT, key=key,
+            selection_default={"selection": {"rows": default}})
     ticked = [p for p in event.selection.rows if 0 <= p < len(indices)]
     selected = selected_row_index((), indices, event.selection.cells)
     if selected is None and ticked:        # no cell clicked: show the last ticked row
         selected = indices[ticked[-1]]
     with left:
-        chosen = compare_entries(rows, [indices[p] for p in ticked])
-        go, note = st.columns([1, 2], vertical_alignment="center")
+        picked = [indices[p] for p in ticked]
+        chosen = compare_entries(rows, picked)
+        saved = ordered_columns(download_columns or columns)
+        go, csv_col, xlsx_col, note = st.columns([1.35, 1, 1, 1.6],
+                                                 vertical_alignment="center")
+        with csv_col:
+            st.download_button(f"⬇ Ticked CSV ({len(picked)})",
+                               rows_to_csv(rows, picked, saved),
+                               file_name=f"{stem}_ticked.csv", mime="text/csv",
+                               key=f"{state_key}_ticked_csv", disabled=not picked,
+                               width="stretch", help="Only the ticked rows, every column.")
+        with xlsx_col:
+            _excel_button(rows, picked, saved, logo_colours, f"{stem}_ticked.xlsx",
+                          f"{state_key}_ticked_xlsx", label=f"⬇ Ticked Excel ({len(picked)})",
+                          disabled=not picked)
         with go:
             st.button(f"Add to Comparison ({len(chosen)})", key=f"{state_key}_compare",
                       type="primary", disabled=not chosen, width="stretch",
@@ -554,7 +642,8 @@ def _circos_selection(bundle, pins, logo_colours, digest):
                       "results_full_circos_selection.xlsx", "circos_excel_" + digest)
     shown = [c for c in SELECTION_COLUMNS if c in columns]
     _table_with_panels(rows, shown, indices, (str(bundle.path), "circos"),
-                       CIRCOS_INDICES_STATE_KEY, logo_colours)
+                       CIRCOS_INDICES_STATE_KEY, logo_colours, download_columns=columns,
+                       stem="results_full_circos_selection")
 
 
 def _overview_tab(bundle, logo_colours, circos_logos=None):
@@ -750,6 +839,7 @@ def _run_title(run_dir):
 
 def _page():
     """Render everything above the footer: the top bar, then the tabs."""
+    _sync_ticks()
     top = st.container(key="lv-topbar")
     brand, heading, run_col, colour_col, rename_col = top.columns(
         TOP_BAR_COLUMNS, vertical_alignment="center")

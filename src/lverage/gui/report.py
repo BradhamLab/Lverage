@@ -216,6 +216,9 @@ REPORT_JS = r"""
       ticked.length + " row" + (ticked.length === 1 ? "" : "s") + " ticked" +
       (n === ticked.length ? "" : "; " + (ticked.length - n) + " without a motif left out") + ".";
     $("lv-untick").hidden = !ticked.length;
+    $("lv-tick-csv").textContent = "⬇ Ticked CSV (" + ticked.length + ")";
+    $("lv-tick-xlsx").textContent = "⬇ Ticked Excel (" + ticked.length + ")";
+    $("lv-tick-csv").disabled = $("lv-tick-xlsx").disabled = !ticked.length;
   }
   function label(i) {
     var mid = cell(i, "Motif Matrix ID"), m = window.LV_DATA.matrices[mid];
@@ -277,16 +280,85 @@ REPORT_JS = r"""
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
   }
-  function csv() {
-    var q = function (v) { v = String(v); return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+  function q(v) { v = String(v); return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
+  function csv(list, name) {
     var lines = [R.columns.map(q).join(",")];
-    selected().forEach(function (i) { lines.push(R.rows[i].map(q).join(",")); });
-    var blob = new Blob([lines.join("\n") + "\n"], {type: "text/csv"});
-    var a = document.createElement("a");
-    a.href = URL.createObjectURL(blob); a.download = "lverage_circos_selection.csv";
-    document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+    list.forEach(function (i) { lines.push(R.rows[i].map(q).join(",")); });
+    download(new Blob([lines.join("\n") + "\n"], {type: "text/csv"}), name + ".csv");
   }
+  // A plain .xlsx (no logos) written here, so the report needs no library or server:
+  // an Office Open XML workbook is a zip of a few XML files, stored uncompressed.
+  var CRC = (function () {
+    var t = [], c, n, k;
+    for (n = 0; n < 256; n++) { c = n; for (k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
+    return t;
+  })();
+  function crc32(b) {
+    var c = 0xFFFFFFFF;
+    for (var i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 255] ^ (c >>> 8);
+    return (c ^ 0xFFFFFFFF) >>> 0;
+  }
+  function zip(files) {
+    var enc = new TextEncoder(), parts = [], central = [], offset = 0;
+    files.forEach(function (f) {
+      var name = enc.encode(f[0]), data = enc.encode(f[1]), crc = crc32(data);
+      var head = new DataView(new ArrayBuffer(30));
+      [[0, 0x04034b50, 4], [4, 20, 2], [10, 0, 2], [12, 0x21, 2], [14, crc, 4],
+       [18, data.length, 4], [22, data.length, 4], [26, name.length, 2]].forEach(function (x) {
+        x[2] === 4 ? head.setUint32(x[0], x[1], true) : head.setUint16(x[0], x[1], true);
+      });
+      var dir = new DataView(new ArrayBuffer(46));
+      [[0, 0x02014b50, 4], [4, 20, 2], [6, 20, 2], [12, 0, 2], [14, 0x21, 2], [16, crc, 4],
+       [20, data.length, 4], [24, data.length, 4], [28, name.length, 2], [42, offset, 4]].forEach(function (x) {
+        x[2] === 4 ? dir.setUint32(x[0], x[1], true) : dir.setUint16(x[0], x[1], true);
+      });
+      parts.push(head, name, data); central.push(dir, name);
+      offset += 30 + name.length + data.length;
+    });
+    var size = central.reduce(function (s, p) { return s + p.byteLength; }, 0);
+    var end = new DataView(new ArrayBuffer(22));
+    end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true);
+    end.setUint16(10, files.length, true); end.setUint32(12, size, true); end.setUint32(16, offset, true);
+    return new Blob(parts.concat(central, [end]),
+                    {type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"});
+  }
+  function colName(k) { var s = ""; k++; while (k) { s = String.fromCharCode(65 + (k - 1) % 26) + s; k = Math.floor((k - 1) / 26); } return s; }
+  function xml(t) { return String(t).replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, "").replace(/[&<>"]/g, function (c) {
+    return {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]; }); }
+  var NUMBER = /^-?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/;
+  function xlsx(list, name) {
+    var ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"', head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+    var row = function (r, values, style) {
+      return "<row r='" + r + "'>" + values.map(function (v, k) {
+        var ref = colName(k) + r; v = v == null ? "" : String(v);
+        if (!style && NUMBER.test(v.trim())) return "<c r='" + ref + "'><v>" + v.trim() + "</v></c>";
+        return "<c r='" + ref + "' t='inlineStr'" + (style ? " s='1'" : "") + "><is><t xml:space='preserve'>" + xml(v) + "</t></is></c>";
+      }).join("") + "</row>";
+    };
+    var rows = [row(1, R.columns, true)].concat(list.map(function (i, k) { return row(k + 2, R.rows[i]); }));
+    var last = colName(R.columns.length - 1) + (list.length + 1);
+    var sheet = head + "<worksheet " + ns + "><sheetViews><sheetView workbookViewId='0'><pane ySplit='1' topLeftCell='A2' " +
+      "activePane='bottomLeft' state='frozen'/></sheetView></sheetViews><cols><col min='1' max='" + R.columns.length +
+      "' width='18' customWidth='1'/></cols><sheetData>" + rows.join("") + "</sheetData><autoFilter ref='A1:" + last + "'/></worksheet>";
+    var rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships", pkg = "http://schemas.openxmlformats.org/package/2006/";
+    var type = "application/vnd.openxmlformats-officedocument.spreadsheetml.";
+    download(zip([
+      ["[Content_Types].xml", head + "<Types xmlns='" + pkg + "content-types'><Default Extension='rels' ContentType='application/vnd.openxmlformats-package.relationships+xml'/>" +
+        "<Default Extension='xml' ContentType='application/xml'/><Override PartName='/xl/workbook.xml' ContentType='" + type + "sheet.main+xml'/>" +
+        "<Override PartName='/xl/worksheets/sheet1.xml' ContentType='" + type + "worksheet+xml'/><Override PartName='/xl/styles.xml' ContentType='" + type + "styles+xml'/></Types>"],
+      ["_rels/.rels", head + "<Relationships xmlns='" + pkg + "relationships'><Relationship Id='rId1' Type='" + rel + "/officeDocument' Target='xl/workbook.xml'/></Relationships>"],
+      ["xl/workbook.xml", head + "<workbook " + ns + " xmlns:r='" + rel + "'><sheets><sheet name='Results' sheetId='1' r:id='rId1'/></sheets>" +
+        "<definedNames><definedName name='_xlnm._FilterDatabase' localSheetId='0' hidden='1'>Results!$A$1:$" + last.replace(/(\d+)$/, "$$$1") + "</definedName></definedNames></workbook>"],
+      ["xl/_rels/workbook.xml.rels", head + "<Relationships xmlns='" + pkg + "relationships'><Relationship Id='rId1' Type='" + rel + "/worksheet' Target='worksheets/sheet1.xml'/>" +
+        "<Relationship Id='rId2' Type='" + rel + "/styles' Target='styles.xml'/></Relationships>"],
+      ["xl/styles.xml", head + "<styleSheet " + ns + "><fonts count='2'><font><sz val='11'/><name val='Calibri'/></font><font><b/><sz val='11'/><name val='Calibri'/></font></fonts>" +
+        "<fills count='2'><fill><patternFill patternType='none'/></fill><fill><patternFill patternType='gray125'/></fill></fills><borders count='1'><border/></borders>" +
+        "<cellStyleXfs count='1'><xf numFmtId='0' fontId='0' fillId='0' borderId='0'/></cellStyleXfs><cellXfs count='2'><xf numFmtId='0' fontId='0' fillId='0' borderId='0' xfId='0'/>" +
+        "<xf numFmtId='0' fontId='1' fillId='0' borderId='0' xfId='0' applyFont='1'/></cellXfs>" +
+        "<cellStyles count='1'><cellStyle name='Normal' xfId='0' builtinId='0'/></cellStyles></styleSheet>"],
+      ["xl/worksheets/sheet1.xml", sheet]]), name + ".xlsx");
+  }
+  window.__lvExport = {csv: csv, xlsx: xlsx};
 
   // The circos plot reports what is locked (and theme changes) through lvEmit.
   window.lvEmit = function (value) {
@@ -300,7 +372,11 @@ REPORT_JS = r"""
   };
   $("lv-only-motif").onchange = function () { limit = PAGE; render(); };
   $("lv-more").onclick = function () { limit += PAGE; render(); };
-  $("lv-csv").onclick = csv;
+  var STEM = "lverage_circos_selection";
+  $("lv-csv").onclick = function () { csv(selected(), STEM); };
+  $("lv-xlsx").onclick = function () { xlsx(selected(), STEM); };
+  $("lv-tick-csv").onclick = function () { csv(ticked, STEM + "_ticked"); };
+  $("lv-tick-xlsx").onclick = function () { xlsx(ticked, STEM + "_ticked"); };
   $("lv-compare-btn").onclick = function () {
     withMotif(ticked).forEach(function (i) { if (compared.indexOf(i) < 0) compared.push(i); });
     compare();
@@ -429,12 +505,16 @@ def build_report(run_dir):
              '<div class="lv-tools"><span id="lv-locked"></span>'
              '<label><input type="checkbox" id="lv-only-motif" checked> Only rows with a motif</label>'
              '<span class="lv-count" id="lv-count"></span>'
-             '<button id="lv-csv" type="button">⬇ Download CSV</button></div>\n'
+             '<button id="lv-csv" type="button">⬇ Download CSV</button>'
+             '<button id="lv-xlsx" type="button">⬇ Download Excel</button></div>\n'
              '<div class="lv-split"><div>'
              '<div class="lv-wrap"><table class="lv" id="lv-table"></table></div>\n'
              '<button class="lv-more" id="lv-more" type="button" hidden></button>\n'
              '<div class="lv-cmp-bar"><button id="lv-compare-btn" class="lv-primary" type="button" '
-             'disabled>Add to Comparison (0)</button><button id="lv-untick" type="button" hidden>'
+             'disabled>Add to Comparison (0)</button>'
+             '<button id="lv-tick-csv" type="button" disabled>⬇ Ticked CSV (0)</button>'
+             '<button id="lv-tick-xlsx" type="button" disabled>⬇ Ticked Excel (0)</button>'
+             '<button id="lv-untick" type="button" hidden>'
              'Untick All</button><span class="lv-count" id="lv-tick-note"></span></div></div>\n'
              '<aside class="lv-side" id="lv-side" aria-live="polite"></aside></div>\n'
              '</div>\n</section>\n'
@@ -443,8 +523,9 @@ def build_report(run_dir):
              '<div class="lv-cmp-bar" style="margin:0 0 10px"><button id="lv-compare-clear" '
              'type="button">Clear Comparison</button></div>\n'
              '<div id="lv-compare-body"></div>\n</section>\n'
-             '<p class="lv-foot">Made by Lverage. The CSV download has every column of '
-             'results_full.csv except the motif PFM.</p>\n')
+             '<p class="lv-foot">Made by Lverage. The CSV and Excel downloads have every column of '
+             'results_full.csv except the motif PFM; for Excel files with a logo picture in '
+             'each row, use the viewer (lverage-gui).</p>\n')
     # circos.js draws the plot; the table script then listens to it through lvEmit.
     scripts = ('<script type="application/json" id="lv-rows-data">'
                + _script_json(_row_data(bundle)) + '</script>\n'

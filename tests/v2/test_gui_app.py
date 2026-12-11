@@ -9,6 +9,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+TICKED = "_ticked_rows"
+
 FIXTURE = Path(__file__).parent / "fixtures" / "gui_bundle"
 APP = Path(__file__).parents[2] / "src" / "lverage" / "gui" / "app.py"
 HAS_STREAMLIT = importlib.util.find_spec("streamlit") is not None
@@ -126,8 +128,8 @@ class AppTests(unittest.TestCase):
         self.assertIn("<svg", self.logo_card(at))
         self.assertEqual(self.panel_heights(at), [400, 400])
         labels = [b.proto.label for b in at.get("download_button")]
-        self.assertEqual(labels, ["Download CSV", "Download Excel", "⬇ PNG", "⬇ SVG",
-                                  "Save matrix"])
+        self.assertEqual(labels, ["Download CSV", "Download Excel", "⬇ Ticked CSV (0)",
+                                  "⬇ Ticked Excel (0)", "⬇ PNG", "⬇ SVG", "Save matrix"])
 
     def test_table_is_cell_selection_only(self):
         at = self.run_app()
@@ -817,7 +819,31 @@ class AppTests(unittest.TestCase):
     def test_download_button_for_filtered_table(self):
         at = self.run_app()
         labels = [b.proto.label for b in at.tabs[2].get("download_button")]
-        self.assertEqual(labels, ["Download CSV", "Download Excel"])
+        self.assertEqual(labels, ["Download CSV", "Download Excel", "⬇ Ticked CSV (0)",
+                                  "⬇ Ticked Excel (0)"])
+        self.assertTrue(all(b.proto.disabled for b in at.tabs[2].get("download_button")[2:]))
+
+    def test_ticked_rows_download_on_their_own(self):
+        at = self.run_app()
+        self.tick(at, 2, [0, 2])
+        buttons = at.tabs[2].get("download_button")
+        self.assertEqual([b.proto.label for b in buttons][2:4],
+                         ["⬇ Ticked CSV (2)", "⬇ Ticked Excel (2)"])
+        self.assertFalse(buttons[2].proto.disabled)
+
+    def test_ticks_carry_between_overview_and_all_results(self):
+        at = self.run_with_pins(["q:GENE1"])
+        self.tick(at, 0, [0])
+        self.assertEqual(len(at.exception), 0)
+        overview = at.tabs[0].get("dataframe")[0]
+        results = at.tabs[2].get("dataframe")[0]
+        ticked = at.session_state[TICKED]
+        self.assertEqual(len(ticked), 1)
+        self.assertEqual(len(at.session_state[results.key]["selection"]["rows"]), 1)
+        # unticking in All Results unticks it on the Overview too
+        self.tick(at, 2, [])
+        self.assertEqual(at.session_state[TICKED], set())
+        self.assertEqual(list(at.session_state[overview.key]["selection"]["rows"]), [])
 
     def test_full_file_row_without_motif_shows_message(self):
         at = self.run_app()
