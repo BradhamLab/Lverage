@@ -29,6 +29,7 @@ from lverage.gui.theme import (
     TYPOGRAPHY, theme_options,
     style_block)
 from lverage.cli import RESULT_HEADERS
+from lverage.gui.report import refresh_report
 from lverage.run_naming import rename_block_reason, rename_run
 
 HIDDEN_COLUMN = PFM_COLUMN
@@ -788,6 +789,7 @@ def _confirm_rename(run_dir, new_name):
                 st.error(md_text(error))
                 return
             if new_path != Path(run_dir):
+                refresh_report(new_path)    # an existing HTML report gets the new title
                 st.session_state[RENAME_DONE_STATE_KEY] = (str(run_dir), str(new_path))
             st.rerun()
 

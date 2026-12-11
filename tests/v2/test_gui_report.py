@@ -63,6 +63,19 @@ class ReportTests(unittest.TestCase):
         self.assertIn("<h1>Copied</h1>", html)
         self.assertNotIn("Original", html)
 
+    def test_refresh_rewrites_an_existing_report_after_a_rename(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp) / "Old"
+            shutil.copytree(FIXTURE, run)
+            self.assertIsNone(report.refresh_report(run))          # no report: nothing made
+            self.assertFalse((run / report.DEFAULT_NAME).exists())
+            (run / report.DEFAULT_NAME).write_text(report.build_report(run), encoding="utf-8")
+            new = run.rename(Path(tmp) / "New")
+            self.assertEqual(report.refresh_report(new), new / report.DEFAULT_NAME)
+            html = (new / report.DEFAULT_NAME).read_text(encoding="utf-8")
+            self.assertIn("<h1>New</h1>", html)
+            self.assertEqual(list(new.glob(".*.tmp")), [])
+
     def test_script_text_cannot_close_the_script_element(self):
         self.assertEqual(report._script_json({"a": "</script><b>"}), '{"a":"<\\/script><b>"}')
 

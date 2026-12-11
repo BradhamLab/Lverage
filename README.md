@@ -159,23 +159,56 @@ local-data requirements, portable examples, output fields, selection behavior,
 and exit codes. The final output bundle contains a ten-column `results.csv`
 listing only rows with a motif, a 19-column `results_full.csv` listing every row
 plus BLAST hit ID, accession, E-value, identity and coverage, matrix ID and
-motif class, a separate `errors.csv`, candidate proteins in `orfs.fasta`, and run details
-in `metadata.json`. Results are collected in memory, ordered, and written at
-the end; applicable parent fields repeat on each motif row. See the local
+motif class, a separate `errors.csv`, candidate proteins in `orfs.fasta`, run details
+in `metadata.json`, and `lverage_report.html`, an interactive overview you can open
+in any browser (see [HTML report](#html-report); `--no-report` skips it). Results are
+collected in memory, ordered, and written at the end; applicable parent fields repeat
+on each motif row. See the local
 BLAST database instructions above for database setup.
 
 Instead of `--output-dir DIR`, `--runs-dir PARENT [--run-name NAME]` creates the
 run folder `PARENT/NAME` (default name `lverage.YYYYMMDD_HHMM`; letters, digits,
 `.`, `_` and `-`, starting with a letter or digit). `lverage rename-run RUN_DIR
-NEW_NAME` renames a finished run; only the user who submitted it can.
+NEW_NAME` renames a finished run; only the user who submitted it can. An existing
+`lverage_report.html` is rewritten so its title shows the new name.
+
+## HTML report
+
+Each finished run folder gets `lverage_report.html`: one self-contained page you can
+open by double-clicking it, email, or put on a shared drive. It needs no Python,
+server or internet connection. It is written at the end of every run (skip it with
+`--no-report`), and you can (re)build it for any run folder, for example an older
+run, with:
+
+```bash
+lverage-report RUN_DIR            # writes RUN_DIR/lverage_report.html
+lverage-report RUN_DIR -o FILE    # or somewhere else
+```
+
+The report needs only the base install (no `[gui]` extra). It has:
+
+- **Run Overview**: the interactive circos plot of genes, motifs and motif classes.
+  Click a gene, motif, class or ribbon to lock it; lock several to combine them.
+- **Circos Selection Rows**: the result rows behind what is locked, with a logo per
+  row. Click a row for its motif logo (save as PNG or SVG) and count matrix.
+  "Download CSV" and "Download Excel" save the selection with every column of
+  `results_full.csv` except the PFM.
+- **Ticked rows**: tick the boxes at the left of rows, then "Add to Comparison" to
+  stack their logos on one position scale under **Motif Comparison** (with a folded
+  "Motif Matrices" section and a matrix CSV download), or "Ticked CSV" / "Ticked
+  Excel" to save only those rows.
+- A light/dark switch that is remembered between visits.
+
+The report's Excel files have no logo pictures; the viewer's do. The report is a
+snapshot: re-run `lverage-report` after the folder's results change.
 
 ## Viewing results (GUI)
 
 An optional viewer lets you browse a finished output folder without touching
-the CSVs. Install it with `pip install -e '.[gui]'` (Streamlit 1.51 or newer),
-then run `lverage-gui <output-dir>` (or `python -m lverage.gui <output-dir>`).
+the CSVs. Install it with `pip install -e '.[gui]'` (Streamlit 1.51 or newer and
+XlsxWriter), then run `lverage-gui <output-dir>` (or `python -m lverage.gui <output-dir>`).
 It only reads the folder, with one exception: renaming a run (below) changes the
-folder name and `metadata.json`, and nothing else.
+folder name and `metadata.json` (and rewrites an existing `lverage_report.html`).
 It listens on localhost only; pass `--host HOST` to change the address (for
 example `--host 0.0.0.0` lets other machines connect and exposes the results on
 the network). If the app is started without a folder, it shows a folder-path box, which
@@ -183,39 +216,56 @@ is likewise only reachable from localhost by default.
 
 The folder may be a single run, or a parent folder holding run folders with any
 names (for example `lverage.20261130_1043` or `HoxA13_test`). In the parent
-case, a sidebar "Run" picker lists the runs newest first (by `started_at` in
-`metadata.json`) and selects the newest by default. This applies to the
-argument, `LVERAGE_GUI_OUTPUT_DIR` and the folder box alike.
+case, the "Run" picker in the top bar lists the runs newest first (by `started_at`
+in `metadata.json`) and selects the newest by default. This applies to the
+argument, `LVERAGE_GUI_OUTPUT_DIR` and the folder box alike. The title is always the
+run's folder name, and the line under it summarises the run (completed and failed
+genes, and the BLAST databases).
 
-The sidebar "Rename run" expander renames the selected run. Only the user who
-submitted the run (`submitted_by` in `metadata.json`; for older runs, the owner
-of the folder) can rename it, and a run still in progress cannot be renamed. The
-GUI checks the OS user the GUI server runs as, so with `--host 0.0.0.0` other
-people who reach the server act as that user. This check prevents accidental
+"Rename Run" in the top bar renames the selected run's folder, after a confirmation.
+Only the user who submitted the run (`submitted_by` in `metadata.json`; for older
+runs, the owner of the folder) can rename it, and a run still in progress cannot be
+renamed. The GUI checks the OS user the GUI server runs as, so with `--host 0.0.0.0`
+other people who reach the server act as that user. This check prevents accidental
 renames of other people's runs; it is not a security boundary, because anyone
 with write access to the folder can still move it. A rename lasts only for the
 session in the GUI: other open tabs, and a `lverage-gui` restarted with the old
 path, still point at the old folder, so use the new path or open the parent
 folder.
 
-The GUI follows your system or browser light/dark setting (and you can switch it
-in Streamlit's Settings menu), uses the Lverage logo colours, and draws sequence
-logos in colour-blind-safe colours by default; "Logo colours" in the sidebar
-switches to the classic A/C/G/T colours. It also respects the high-contrast,
-forced-colours and reduced-motion settings of your system.
+The GUI follows your system or browser light/dark setting, and the switch on the
+circos plot changes the whole app. Sequence logos use colour-blind-safe colours by
+default; "Color Preference" in the top bar switches to the classic A/C/G/T colours.
+It also respects the high-contrast, forced-colours and reduced-motion settings of
+your system.
 
-- **Overview** (the first screen): a spoke wheel of motifs per gene, a flow chart
-  from query species (or gene) to DBD family to motif, and a per-gene ledger of
-  BLAST hits reaching each stage. See the [user guide](docs/user_guide.rst).
-- **Results tables**: a filterable table of `results.csv` or, when it is present,
+- **Overview**: the interactive circos plot (Run Overview). Click a gene, motif,
+  class or ribbon to lock it; its result rows appear below under **Circos Selection
+  Rows**, beside the motif logo and count matrix of the clicked row. "Show Summary
+  Figures" opens the spoke wheel, flow chart and per-gene ledger. See the
+  [user guide](docs/user_guide.rst).
+- **Comparisons**: the logos of the motifs you add, stacked on one position scale,
+  with a "Motifs shown" picker, "Clear Comparison" and a folded "Motif Matrices"
+  section.
+- **All Results**: a filterable table of `results.csv` or, when it is present,
   `results_full.csv` (toggle between them). Filters cover gene, search by column,
-  "only rows with a motif" and, for the full file, numeric ranges. Click a cell in a
-  row to see its sequence logo and count matrix, and to download the motif as MEME,
-  JASPAR or TRANSFAC, or the matrix as CSV. The filtered table can be downloaded as
-  CSV.
+  "only rows with a motif", the circos selection and, for the full file, numeric
+  ranges. Click a cell for the motif logo (save as PNG or SVG) and count matrix
+  (save as CSV counts, MEME, JASPAR or TRANSFAC).
 - **Errors**: the contents of `errors.csv`, with gene and text filters.
-- **Run info**: completion status, gene counts, settings and the raw
+- **Run Info**: completion status, gene counts, settings and the raw
   `metadata.json`.
+
+Tables show the main columns first (Gene, Motif Name, JASPAR IR, Ortholog Species,
+Hit and Query Pfam Name, Global ID %, BLAST E-value); hover a short header for its
+full name. Downloads:
+
+- "Download CSV" / "Download Excel" save the filtered table with every column; the
+  Excel file has the motif logo as a picture in each row.
+- Tick the boxes at the left of rows to work with just those rows: "Add to
+  Comparison" adds their motifs to the Comparisons tab (motifs already there stay),
+  and "Ticked CSV" / "Ticked Excel" save only them. Ticks are shared between the
+  Overview and All Results tables, so a row ticked in one is ticked in the other.
 
 ## Legacy Command-Line Workflow
 

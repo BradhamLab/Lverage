@@ -95,7 +95,8 @@ def build_parser():
         description=(
             "Run V2 on one nucleotide FASTA file per gene. The new run folder, made "
             "with --output-dir DIR or --runs-dir PARENT [--run-name NAME], gets "
-            "results.csv, results_full.csv, errors.csv, orfs.fasta, and metadata.json."
+            "results.csv, results_full.csv, errors.csv, orfs.fasta, and metadata.json, "
+            "plus lverage_report.html (an interactive overview; skip it with --no-report)."
         ),
         epilog=(
             "results.csv has ten columns ordered by gene and supporting evidence, "
@@ -148,6 +149,7 @@ def build_parser():
     parser.add_argument("--hmmscan", default="hmmscan", metavar="EXE", help="hmmscan executable name or path for local JASPAR inference")
     parser.add_argument("--hmmalign", default="hmmalign", metavar="EXE", help="hmmalign executable name or path for local JASPAR inference")
     parser.add_argument("--stop-after", choices=("alignment",), help="intentionally stop after domain alignment, without contacting JASPAR")
+    parser.add_argument("--no-report", action="store_true", help="do not write lverage_report.html (the interactive HTML overview) when the run finishes; lverage-report RUN_DIR can write it later")
     return parser
 
 
@@ -1007,6 +1009,11 @@ def rename_run_main(argv):
     except (ValueError, OSError) as error:
         print(f"lverage: {error}", file=sys.stderr)
         return 2
+    try:
+        from .gui.report import refresh_report
+        refresh_report(new_path)        # keep an existing report's title in step
+    except Exception:
+        pass
     print(new_path)
     return 0
 
@@ -1183,7 +1190,33 @@ def main(argv=None):
     except Exception as finish_error:
         print(f"lverage: writing output failed: {_redact_error(finish_error)}", file=sys.stderr)
         return 1
+    if not args.no_report:
+        _write_report(output_dir)
     return 1 if failures else 0
+
+
+def _write_report(output_dir):
+    """Write the run's HTML report into its folder; a failure here never fails the run.
+
+    The report (``lverage_report.html``) is one self-contained page with the circos
+    overview, so a finished run can be opened in any browser.
+    """
+    try:
+        from .gui.report import DEFAULT_NAME, build_report
+        path = Path(output_dir) / DEFAULT_NAME
+        temporary = Path(output_dir) / ("." + DEFAULT_NAME + ".tmp")
+        temporary.write_text(build_report(output_dir), encoding="utf-8")
+        os.replace(temporary, path)
+    except Exception as error:
+        print(f"lverage: warning: the HTML report was not written: {_redact_error(error)} "
+              f"(try: lverage-report {output_dir})", file=sys.stderr)
+        try:
+            temporary.unlink()
+        except (NameError, OSError):
+            pass
+        return None
+    print(f"lverage: wrote {path}", file=sys.stderr)
+    return path
 
 
 if __name__ == "__main__":

@@ -9,6 +9,7 @@ imports neither streamlit nor pandas.
 import argparse
 from html import escape
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -533,6 +534,33 @@ def build_report(run_dir):
                '<script>' + circos_js + '</script>\n'
                '<script>' + REPORT_JS + '</script>\n')
     return head + "<body>\n" + intro + body + table + scripts + "</body>\n</html>\n"
+
+
+def refresh_report(run_dir):
+    """Rewrite a run's existing HTML report, say after a rename so it has the new title.
+
+    Does nothing if the run has no report. Never raises: the report is a convenience
+    and can always be written again with ``lverage-report``.
+
+    Returns
+    -------
+    pathlib.Path or None
+        The report path if it was rewritten.
+    """
+    path = Path(run_dir) / DEFAULT_NAME
+    if not path.is_file():
+        return None
+    temporary = Path(run_dir) / ("." + DEFAULT_NAME + ".tmp")
+    try:
+        temporary.write_text(build_report(run_dir), encoding="utf-8")
+        os.replace(temporary, path)
+    except Exception:
+        try:
+            temporary.unlink()
+        except OSError:
+            pass
+        return None
+    return path
 
 
 def main(argv=None):
