@@ -672,4 +672,4 @@ renderSpecies();
 updateLegend();
 frame(cur, shown, 1);
 renderPanel();
-window.__circos = {setLogoColours, setTheme: t => { applyTheme(t); updateLegend(); refresh(); }, stepHist, get hist() { return hist; }, get hpos() { return hpos; }, expL, expR, go, nodeClick, collapse, togglePin, setMetric, setMode, setSpecies, setFailed, openMotif, get vis() { return visOrgs; }, get pins() { return pins; }, get target() { return target; }};
+window.__circos = {setLogoColours, logoSVG, saveLogo, setTheme: t => { applyTheme(t); updateLegend(); refresh(); }, stepHist, get hist() { return hist; }, get hpos() { return hpos; }, expL, expR, go, nodeClick, collapse, togglePin, setMetric, setMode, setSpecies, setFailed, openMotif, get vis() { return visOrgs; }, get pins() { return pins; }, get target() { return target; }};

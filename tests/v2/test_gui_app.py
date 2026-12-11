@@ -78,7 +78,8 @@ class AppTests(unittest.TestCase):
     def test_layout_two_columns_two_panels(self):
         at = self.run_app()
         cols = [c for c in at.tabs[1].columns]
-        self.assertEqual(cols[-2].proto.weight, cols[-1].proto.weight)
+        self.assertAlmostEqual(cols[-2].proto.weight, 0.62)    # table ~62%, motif panels ~38%
+        self.assertAlmostEqual(cols[-1].proto.weight, 0.38)
         self.assertEqual(self.panel_heights(at), [400, 400])
         self.assertEqual(list(at.sidebar.selectbox), [])  # the controls are in the top bar
 
@@ -562,7 +563,7 @@ class AppTests(unittest.TestCase):
         at = self.run_with_pins([])
         self.assertEqual(len(at.exception), 0)
         markdown = [m.value for m in at.tabs[0].markdown]
-        self.assertIn("Query genes and their predicted motifs", markdown[0])
+        self.assertIn("Run overview: query genes linked to their predicted JASPAR motifs", markdown[0])
         captions = " ".join(c.value for c in at.tabs[0].caption)
         self.assertIn("Click a gene, motif, group or ribbon", captions)
         self.assertEqual(at.tabs[0].expander[0].label, "More summary figures")

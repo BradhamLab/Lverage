@@ -57,7 +57,7 @@ CIRCOS_HINT = ("Click a gene, motif, group or ribbon in the plot to lock it; its
 PANEL_HEIGHT = 400
 PANEL_GAP = 16
 # Top bar: logo, run title, run picker, logo colours, rename.
-TOP_BAR_COLUMNS = [1.1, 5, 2, 1.6, 1.2]
+TOP_BAR_COLUMNS = [1.32, 4.78, 2, 1.6, 1.2]   # logo column 20% wider than before
 TABLE_HEIGHT = 2 * PANEL_HEIGHT + PANEL_GAP
 MATRIX_TABLE_HEIGHT = 180
 
@@ -307,7 +307,7 @@ def _table_with_panels(rows, columns, indices, key_parts, state_key, logo_colour
     key, so a new source or filter result starts with nothing selected.
     ``state_key`` remembers the last table key so its stale selection is dropped.
     """
-    left, right = st.columns(2)
+    left, right = st.columns([0.62, 0.38])   # table ~62%, logo and matrix ~38%
     key = table_key((*key_parts, *indices))
     previous = st.session_state.get(state_key)
     if previous is not None and previous != key:
@@ -442,7 +442,7 @@ def _overview_tab(bundle, logo_colours, circos_logos=None):
         return []
     from lverage.gui.circos_view import circos
     digest = hashlib.sha1(str(bundle.path).encode()).hexdigest()[:10]
-    _fig_title(1, "Query genes and their predicted motifs")
+    _fig_title(1, "Run overview: query genes linked to their predicted JASPAR motifs")
     pins = circos(data, key="circos_" + digest, logo_colours=circos_logos, on_theme=_set_theme)
     st.caption("Left: query genes grouped by species (inferred from the gene-name prefix). "
                "Right: predicted JASPAR motifs grouped by motif class. Each ribbon links a "

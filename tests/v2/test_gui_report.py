@@ -1,0 +1,62 @@
+"""Tests for the standalone HTML report (``lverage-report``)."""
+
+import contextlib
+import io
+import json
+import re
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+from lverage.gui import report
+
+FIXTURE = Path(__file__).parent / "fixtures" / "gui_bundle"
+
+
+def embedded_rows(html):
+    match = re.search(r'<script type="application/json" id="lv-rows-data">(.*?)</script>', html, re.S)
+    return json.loads(match.group(1))
+
+
+class ReportTests(unittest.TestCase):
+    def test_report_is_one_self_contained_page(self):
+        html = report.build_report(FIXTURE)
+        self.assertTrue(html.startswith("<!DOCTYPE html>"))
+        self.assertNotIn('src="bridge.js"', html)
+        self.assertNotIn('src="circos.js"', html)
+        self.assertIn("window.LV_DATA = ", html)
+        self.assertIn("const D = window.LV_DATA;", html)            # circos.js is inlined
+        self.assertIn("Run overview: query genes linked to their predicted JASPAR motifs", html)
+        self.assertIn('id="lv-table"', html)
+        self.assertIn('id="lv-side"', html)
+
+    def test_rows_carry_species_and_class_without_pfm(self):
+        data = embedded_rows(report.build_report(FIXTURE))
+        self.assertNotIn("Motif PFM JSON", data["columns"])
+        self.assertEqual(len(data["rows"]), len(data["species"]))
+        self.assertEqual(len(data["rows"]), len(data["classes"]))
+        name = data["columns"].index("Motif Name")
+        for values, cls in zip(data["rows"], data["classes"]):
+            self.assertEqual(bool(values[name]), bool(cls))
+
+    def test_script_text_cannot_close_the_script_element(self):
+        self.assertEqual(report._script_json({"a": "</script><b>"}), '{"a":"<\\/script><b>"}')
+
+    def test_command_writes_file_and_reports_missing_full_results(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp) / "run"
+            shutil.copytree(FIXTURE, run)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(report.main([str(run)]), 0)
+            self.assertTrue((run / report.DEFAULT_NAME).is_file())
+            (run / "results_full.csv").unlink()
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(report.main([str(run), "-o", str(Path(tmp) / "x.html")]), 1)
+            self.assertIn("results_full.csv", err.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()
