@@ -40,7 +40,7 @@ class ReportTests(unittest.TestCase):
         self.assertIn("Add to Comparison (0)", html)
         # the Excel file is written in the page: a zip with the workbook parts
         for part in ("[Content_Types].xml", "xl/workbook.xml", "xl/worksheets/sheet1.xml",
-                     "xl/styles.xml"):
+                     "xl/styles.xml", "xl/drawings/drawing1.xml", "image/png", "Motif Logo"):
             self.assertIn(part, html)
 
     def test_rows_carry_species_and_class_without_pfm(self):

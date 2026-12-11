@@ -192,15 +192,16 @@ The report needs only the base install (no `[gui]` extra). It has:
 - **Circos Selection Rows**: the result rows behind what is locked, with a logo per
   row. Click a row for its motif logo (save as PNG or SVG) and count matrix.
   "Download CSV" and "Download Excel" save the selection with every column of
-  `results_full.csv` except the PFM.
+  `results_full.csv` except the PFM; the Excel file has each row's motif logo as a
+  picture in its first column.
 - **Ticked rows**: tick the boxes at the left of rows, then "Add to Comparison" to
   stack their logos on one position scale under **Motif Comparison** (with a folded
   "Motif Matrices" section and a matrix CSV download), or "Ticked CSV" / "Ticked
-  Excel" to save only those rows.
+  Excel" to save only those rows (the Excel file again with logo pictures).
 - A light/dark switch that is remembered between visits.
 
-The report's Excel files have no logo pictures; the viewer's do. The report is a
-snapshot: re-run `lverage-report` after the folder's results change.
+The report's logos, including those in its Excel files, use the colour-blind-safe
+colours. The report is a snapshot: re-run `lverage-report` after the folder's results change.
 
 ## Viewing results (GUI)
 

@@ -302,7 +302,7 @@ REPORT_JS = r"""
   function zip(files) {
     var enc = new TextEncoder(), parts = [], central = [], offset = 0;
     files.forEach(function (f) {
-      var name = enc.encode(f[0]), data = enc.encode(f[1]), crc = crc32(data);
+      var name = enc.encode(f[0]), data = typeof f[1] === "string" ? enc.encode(f[1]) : f[1], crc = crc32(data);
       var head = new DataView(new ArrayBuffer(30));
       [[0, 0x04034b50, 4], [4, 20, 2], [10, 0, 2], [12, 0x21, 2], [14, crc, 4],
        [18, data.length, 4], [22, data.length, 4], [26, name.length, 2]].forEach(function (x) {
@@ -327,37 +327,104 @@ REPORT_JS = r"""
   function xml(t) { return String(t).replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, "").replace(/[&<>"]/g, function (c) {
     return {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]; }); }
   var NUMBER = /^-?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/;
-  function xlsx(list, name) {
+  // Each row's motif logo goes in column A as a PNG, as in the viewer's Excel files:
+  // drawn from the logo SVG on a white canvas at twice the size it is shown.
+  var LOGO_COL_PX = 18, LOGO_PX = 40, ROW_PT = 34, EMU = 9525;
+  function logoPNG(mid) {
+    var api = window.__circos, m = window.LV_DATA.matrices[mid];
+    if (!api || !api.logoSVG || !m) return Promise.resolve(null);
+    var n = m.p.length, w = n * LOGO_COL_PX * 2, h = LOGO_PX * 2;
+    var svg = api.logoSVG(mid, w, h, false);
+    return new Promise(function (done) {
+      var img = new Image();
+      img.onload = function () {
+        var c = document.createElement("canvas"); c.width = w; c.height = h;
+        var g = c.getContext("2d"); g.fillStyle = "#ffffff"; g.fillRect(0, 0, w, h); g.drawImage(img, 0, 0, w, h);
+        c.toBlob(function (blob) {
+          if (!blob) { done(null); return; }
+          blob.arrayBuffer().then(function (buf) { done({data: new Uint8Array(buf), n: n}); });
+        }, "image/png");
+      };
+      img.onerror = function () { done(null); };
+      img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+    });
+  }
+  function xlsx(list, name, button) {
+    var label = button && button.textContent;
+    if (button) { button.disabled = true; button.textContent = "Preparing…"; }
+    var ids = [];
+    list.forEach(function (i) { var mid = cell(i, "Motif Matrix ID"); if (mid && ids.indexOf(mid) < 0) ids.push(mid); });
+    return Promise.all(ids.map(logoPNG)).then(function (pngs) {
+      var media = {};
+      ids.forEach(function (mid, k) { if (pngs[k]) media[mid] = pngs[k]; });
+      writeXlsx(list, name, media);
+    }).finally(function () { if (button) { button.textContent = label; button.disabled = false; tickBar(); } });
+  }
+  function writeXlsx(list, name, media) {
     var ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"', head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
-    var row = function (r, values, style) {
-      return "<row r='" + r + "'>" + values.map(function (v, k) {
+    var rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships", pkg = "http://schemas.openxmlformats.org/package/2006/";
+    var type = "application/vnd.openxmlformats-officedocument.";
+    var columns = ["Motif Logo"].concat(R.columns);
+    var row = function (r, values, header) {
+      return "<row r='" + r + "'" + (header ? "" : " ht='" + ROW_PT + "' customHeight='1'") + ">" + values.map(function (v, k) {
         var ref = colName(k) + r; v = v == null ? "" : String(v);
-        if (!style && NUMBER.test(v.trim())) return "<c r='" + ref + "'><v>" + v.trim() + "</v></c>";
-        return "<c r='" + ref + "' t='inlineStr'" + (style ? " s='1'" : "") + "><is><t xml:space='preserve'>" + xml(v) + "</t></is></c>";
+        if (!header && k === 0) return "";              // the logo picture sits over this cell
+        if (!header && NUMBER.test(v.trim())) return "<c r='" + ref + "' s='2'><v>" + v.trim() + "</v></c>";
+        return "<c r='" + ref + "' t='inlineStr' s='" + (header ? 1 : 2) + "'><is><t xml:space='preserve'>" + xml(v) + "</t></is></c>";
       }).join("") + "</row>";
     };
-    var rows = [row(1, R.columns, true)].concat(list.map(function (i, k) { return row(k + 2, R.rows[i]); }));
-    var last = colName(R.columns.length - 1) + (list.length + 1);
-    var sheet = head + "<worksheet " + ns + "><sheetViews><sheetView workbookViewId='0'><pane ySplit='1' topLeftCell='A2' " +
-      "activePane='bottomLeft' state='frozen'/></sheetView></sheetViews><cols><col min='1' max='" + R.columns.length +
-      "' width='18' customWidth='1'/></cols><sheetData>" + rows.join("") + "</sheetData><autoFilter ref='A1:" + last + "'/></worksheet>";
-    var rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships", pkg = "http://schemas.openxmlformats.org/package/2006/";
-    var type = "application/vnd.openxmlformats-officedocument.spreadsheetml.";
-    download(zip([
+    var rows = [row(1, columns, true)].concat(list.map(function (i, k) { return row(k + 2, [""].concat(R.rows[i])); }));
+    var last = colName(columns.length - 1) + (list.length + 1);
+    // pictures: one media file per motif, one anchor per row
+    var mids = Object.keys(media), widest = 1, anchors = [];
+    list.forEach(function (i, k) {
+      var mid = cell(i, "Motif Matrix ID"), png = media[mid]; if (!png) return;
+      widest = Math.max(widest, png.n);
+      var cx = png.n * LOGO_COL_PX * EMU, cy = LOGO_PX * EMU, id = anchors.length + 2;
+      anchors.push("<xdr:oneCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:colOff>" + 2 * EMU + "</xdr:colOff><xdr:row>" + (k + 1) +
+        "</xdr:row><xdr:rowOff>" + 3 * EMU + "</xdr:rowOff></xdr:from><xdr:ext cx='" + cx + "' cy='" + cy + "'/><xdr:pic><xdr:nvPicPr>" +
+        "<xdr:cNvPr id='" + id + "' name='Logo " + xml(mid) + "'/><xdr:cNvPicPr><a:picLocks noChangeAspect='1'/></xdr:cNvPicPr></xdr:nvPicPr>" +
+        "<xdr:blipFill><a:blip r:embed='rId" + (mids.indexOf(mid) + 1) + "'/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr>" +
+        "<a:xfrm><a:off x='0' y='0'/><a:ext cx='" + cx + "' cy='" + cy + "'/></a:xfrm><a:prstGeom prst='rect'><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:oneCellAnchor>");
+    });
+    var logoWidth = Math.max(12, widest * LOGO_COL_PX / 7 + 2);
+    var cols = "<cols><col min='1' max='1' width='" + logoWidth.toFixed(2) + "' customWidth='1'/>" + R.columns.map(function (c, k) {
+      var w = Math.min(45, Math.max(10, c.length + 2));
+      return "<col min='" + (k + 2) + "' max='" + (k + 2) + "' width='" + w + "' customWidth='1'/>";
+    }).join("") + "</cols>";
+    var sheet = head + "<worksheet " + ns + " xmlns:r='" + rel + "'><sheetViews><sheetView workbookViewId='0'><pane xSplit='1' ySplit='1' topLeftCell='B2' " +
+      "activePane='bottomRight' state='frozen'/></sheetView></sheetViews>" + cols + "<sheetData>" + rows.join("") + "</sheetData><autoFilter ref='A1:" + last + "'/>" +
+      (anchors.length ? "<drawing r:id='rId1'/>" : "") + "</worksheet>";
+    var files = [
       ["[Content_Types].xml", head + "<Types xmlns='" + pkg + "content-types'><Default Extension='rels' ContentType='application/vnd.openxmlformats-package.relationships+xml'/>" +
-        "<Default Extension='xml' ContentType='application/xml'/><Override PartName='/xl/workbook.xml' ContentType='" + type + "sheet.main+xml'/>" +
-        "<Override PartName='/xl/worksheets/sheet1.xml' ContentType='" + type + "worksheet+xml'/><Override PartName='/xl/styles.xml' ContentType='" + type + "styles+xml'/></Types>"],
+        "<Default Extension='xml' ContentType='application/xml'/><Default Extension='png' ContentType='image/png'/>" +
+        "<Override PartName='/xl/workbook.xml' ContentType='" + type + "spreadsheetml.sheet.main+xml'/>" +
+        "<Override PartName='/xl/worksheets/sheet1.xml' ContentType='" + type + "spreadsheetml.worksheet+xml'/><Override PartName='/xl/styles.xml' ContentType='" + type + "spreadsheetml.styles+xml'/>" +
+        (anchors.length ? "<Override PartName='/xl/drawings/drawing1.xml' ContentType='" + type + "drawing+xml'/>" : "") + "</Types>"],
       ["_rels/.rels", head + "<Relationships xmlns='" + pkg + "relationships'><Relationship Id='rId1' Type='" + rel + "/officeDocument' Target='xl/workbook.xml'/></Relationships>"],
       ["xl/workbook.xml", head + "<workbook " + ns + " xmlns:r='" + rel + "'><sheets><sheet name='Results' sheetId='1' r:id='rId1'/></sheets>" +
         "<definedNames><definedName name='_xlnm._FilterDatabase' localSheetId='0' hidden='1'>Results!$A$1:$" + last.replace(/(\d+)$/, "$$$1") + "</definedName></definedNames></workbook>"],
       ["xl/_rels/workbook.xml.rels", head + "<Relationships xmlns='" + pkg + "relationships'><Relationship Id='rId1' Type='" + rel + "/worksheet' Target='worksheets/sheet1.xml'/>" +
         "<Relationship Id='rId2' Type='" + rel + "/styles' Target='styles.xml'/></Relationships>"],
       ["xl/styles.xml", head + "<styleSheet " + ns + "><fonts count='2'><font><sz val='11'/><name val='Calibri'/></font><font><b/><sz val='11'/><name val='Calibri'/></font></fonts>" +
-        "<fills count='2'><fill><patternFill patternType='none'/></fill><fill><patternFill patternType='gray125'/></fill></fills><borders count='1'><border/></borders>" +
-        "<cellStyleXfs count='1'><xf numFmtId='0' fontId='0' fillId='0' borderId='0'/></cellStyleXfs><cellXfs count='2'><xf numFmtId='0' fontId='0' fillId='0' borderId='0' xfId='0'/>" +
-        "<xf numFmtId='0' fontId='1' fillId='0' borderId='0' xfId='0' applyFont='1'/></cellXfs>" +
+        "<fills count='3'><fill><patternFill patternType='none'/></fill><fill><patternFill patternType='gray125'/></fill>" +
+        "<fill><patternFill patternType='solid'><fgColor rgb='FFEEF5F4'/><bgColor indexed='64'/></patternFill></fill></fills>" +
+        "<borders count='2'><border><left/><right/><top/><bottom/><diagonal/></border><border><left style='thin'><color auto='1'/></left><right style='thin'><color auto='1'/></right>" +
+        "<top style='thin'><color auto='1'/></top><bottom style='thin'><color auto='1'/></bottom><diagonal/></border></borders>" +
+        "<cellStyleXfs count='1'><xf numFmtId='0' fontId='0' fillId='0' borderId='0'/></cellStyleXfs><cellXfs count='3'><xf numFmtId='0' fontId='0' fillId='0' borderId='0' xfId='0'/>" +
+        "<xf numFmtId='0' fontId='1' fillId='2' borderId='1' xfId='0' applyFont='1' applyFill='1' applyBorder='1' applyAlignment='1'><alignment vertical='center'/></xf>" +
+        "<xf numFmtId='0' fontId='0' fillId='0' borderId='0' xfId='0' applyAlignment='1'><alignment vertical='center'/></xf></cellXfs>" +
         "<cellStyles count='1'><cellStyle name='Normal' xfId='0' builtinId='0'/></cellStyles></styleSheet>"],
-      ["xl/worksheets/sheet1.xml", sheet]]), name + ".xlsx");
+      ["xl/worksheets/sheet1.xml", sheet]];
+    if (anchors.length) {
+      files.push(["xl/worksheets/_rels/sheet1.xml.rels", head + "<Relationships xmlns='" + pkg + "relationships'><Relationship Id='rId1' Type='" + rel + "/drawing' Target='../drawings/drawing1.xml'/></Relationships>"]);
+      files.push(["xl/drawings/drawing1.xml", head + "<xdr:wsDr xmlns:xdr='http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing' " +
+        "xmlns:a='http://schemas.openxmlformats.org/drawingml/2006/main' xmlns:r='" + rel + "'>" + anchors.join("") + "</xdr:wsDr>"]);
+      files.push(["xl/drawings/_rels/drawing1.xml.rels", head + "<Relationships xmlns='" + pkg + "relationships'>" + mids.map(function (mid, k) {
+        return "<Relationship Id='rId" + (k + 1) + "' Type='" + rel + "/image' Target='../media/image" + (k + 1) + ".png'/>"; }).join("") + "</Relationships>"]);
+      mids.forEach(function (mid, k) { files.push(["xl/media/image" + (k + 1) + ".png", media[mid].data]); });
+    }
+    download(zip(files), name + ".xlsx");
   }
   window.__lvExport = {csv: csv, xlsx: xlsx};
 
@@ -375,9 +442,9 @@ REPORT_JS = r"""
   $("lv-more").onclick = function () { limit += PAGE; render(); };
   var STEM = "lverage_circos_selection";
   $("lv-csv").onclick = function () { csv(selected(), STEM); };
-  $("lv-xlsx").onclick = function () { xlsx(selected(), STEM); };
+  $("lv-xlsx").onclick = function () { xlsx(selected(), STEM, this); };
   $("lv-tick-csv").onclick = function () { csv(ticked, STEM + "_ticked"); };
-  $("lv-tick-xlsx").onclick = function () { xlsx(ticked, STEM + "_ticked"); };
+  $("lv-tick-xlsx").onclick = function () { xlsx(ticked, STEM + "_ticked", this); };
   $("lv-compare-btn").onclick = function () {
     withMotif(ticked).forEach(function (i) { if (compared.indexOf(i) < 0) compared.push(i); });
     compare();
@@ -525,8 +592,8 @@ def build_report(run_dir):
              'type="button">Clear Comparison</button></div>\n'
              '<div id="lv-compare-body"></div>\n</section>\n'
              '<p class="lv-foot">Made by Lverage. The CSV and Excel downloads have every column of '
-             'results_full.csv except the motif PFM; for Excel files with a logo picture in '
-             'each row, use the viewer (lverage-gui).</p>\n')
+             'results_full.csv except the motif PFM; the Excel files also have each row\'s motif logo '
+             'as a picture.</p>\n')
     # circos.js draws the plot; the table script then listens to it through lvEmit.
     scripts = ('<script type="application/json" id="lv-rows-data">'
                + _script_json(_row_data(bundle)) + '</script>\n'
