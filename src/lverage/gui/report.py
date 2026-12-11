@@ -7,13 +7,17 @@ imports neither streamlit nor pandas.
 """
 
 import argparse
+import base64
 from html import escape
 import json
 import os
 from pathlib import Path
 import sys
 
-from .bundle import BundleError, PFM_COLUMN, load_bundle, ordered_columns
+from .bundle import (BASES, BundleError, MATRIX_ID_COLUMN, PFM_COLUMN, load_bundle,
+                     ordered_columns, parse_pfm)
+from .motif_formats import to_jaspar, to_matrix_csv, to_meme, to_transfac
+from .theme import load_logo_bytes
 from .circos import (
     GENE, MOTIF_CLASS, MOTIF_NAME, UNCLASSIFIED, circos_data, data_json, motif_classes)
 from .overview import infer_species
@@ -29,7 +33,10 @@ DEFAULT_NAME = "lverage_report.html"
 
 REPORT_CSS = """
   body { background: var(--bg); }
-  .lv-head { padding: 18px 22px 16px; margin: 12px 14px 4px; background: #A9A99A; border-radius: 12px; }
+  .lv-head { padding: 18px 22px 16px; margin: 12px 14px 4px; background: #A9A99A; border-radius: 12px;
+             display: flex; align-items: center; gap: 18px; }
+  .lv-brand img { display: block; height: 58px; width: auto; background: #FFFFFF; border-radius: 10px;
+                  padding: 8px 10px; forced-color-adjust: none; }
   .lv-head h1 { margin: 0 0 4px; color: #1F2A2E; }
   .lv-head p { margin: 0; color: #1F2A2E; opacity: 0.9; font-size: 13px; }
   .lv-head h1 { font-size: 28px; }
@@ -72,6 +79,9 @@ REPORT_CSS = """
   table.lv-mat th { background: var(--panel); position: static; cursor: default; }
   table.lv td.tick, table.lv th.tick { width: 28px; text-align: center; padding: 4px; cursor: default; }
   table.lv input[type=checkbox] { cursor: pointer; }
+  .lv-cmp-h { font-size: 17px; font-weight: 700; margin: 16px 0 8px; color: var(--ink); }
+  .lv-mat-save { display: inline-flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; font-size: 13px; }
+  .lv-mat-tools .lv-mat-save { margin: 0 0 0 12px; }
   .lv-cmp-bar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 8px 0 0; font-size: 13px; }
   .lv-cmp-bar .lv-count { color: var(--ink2); }
   button.lv-primary { background: var(--ink); color: var(--bg); border-color: var(--ink); }
@@ -178,6 +188,37 @@ REPORT_JS = r"""
     $("lv-more").hidden = more <= 0;
     $("lv-more").textContent = "Show " + Math.min(PAGE, more) + " more (" + more.toLocaleString() + " not shown)";
   }
+  // Matrices: counts (from results_full.csv) where the report has them, else the
+  // probabilities the logos use; saved as counts CSV, MEME, JASPAR or TRANSFAC.
+  var fmtChoice = R.formats[0][0];
+  function num(v) { return Number.isInteger(v) ? String(v) : String(+v.toFixed(3)); }
+  function matTable(mid) {
+    var c = (R.matrices[mid] || {}).counts, m = window.LV_DATA.matrices[mid];
+    var cols = c ? c[0].map(function (_, k) { return [c[0][k], c[1][k], c[2][k], c[3][k]]; }) : m.p;
+    return "<table class='lv-mat'><thead><tr><th>Pos</th><th>A</th><th>C</th><th>G</th><th>T</th></tr></thead><tbody>" +
+      cols.map(function (col, k) {
+        return "<tr><td>" + (k + 1) + "</td>" + col.map(function (v) { return "<td>" + (c ? num(v) : v.toFixed(3)) + "</td>"; }).join("") + "</tr>";
+      }).join("") + "</tbody></table>";
+  }
+  function matKind(mid) { return R.matrices[mid] ? "Counts matrix" : "Position probability matrix"; }
+  function saveTools(id) {
+    return "<div class='lv-mat-save'><label>Format <select id='" + id + "-fmt'>" + R.formats.map(function (f) {
+      return "<option" + (f[0] === fmtChoice ? " selected" : "") + ">" + esc(f[0]) + "</option>"; }).join("") +
+      "</select></label><button type='button' id='" + id + "-save'>⬇ Save matrix</button></div>";
+  }
+  function wireSave(id, row) {
+    var sel = $(id + "-fmt"), btn = $(id + "-save");
+    if (!sel || !btn) return;
+    sel.onchange = function () { fmtChoice = sel.value; };
+    btn.onclick = function () {
+      var i = row(), mid = cell(i, "Motif Matrix ID"), entry = R.matrices[mid];
+      if (!entry) return;
+      var f = R.formats.filter(function (x) { return x[0] === sel.value; })[0];
+      var safe = function (t) { return String(t).replace(/[^A-Za-z0-9._-]/g, "_").replace(/^_+|_+$/g, "") || "motif"; };
+      download(new Blob([entry.files[f[0]]], {type: f[1] === ".csv" ? "text/csv" : "text/plain"}),
+               safe(cell(i, "Gene")) + "_" + safe(cell(i, "Motif Name")) + "_row" + (i + 1) + f[1]);
+    };
+  }
   function side(rows) {
     if (chosen !== null && rows.indexOf(chosen) < 0) chosen = null;
     var el = $("lv-side"), api = window.__circos;
@@ -191,17 +232,16 @@ REPORT_JS = r"""
       el.innerHTML = "<h3>" + title + "</h3><p class='lv-sub'>This row has no predicted motif.</p>";
       return;
     }
-    var mat = "<table class='lv-mat'><thead><tr><th>Pos</th><th>A</th><th>C</th><th>G</th><th>T</th></tr></thead><tbody>" +
-      m.p.map(function (c, k) {
-        return "<tr><td>" + (k + 1) + "</td>" + c.map(function (v) { return "<td>" + v.toFixed(3) + "</td>"; }).join("") + "</tr>";
-      }).join("") + "</tbody></table>";
     el.innerHTML = "<h3>Motif Logo</h3><p class='lv-name'><b>" + esc(mid) + " " + esc(m.name || "") + "</b></p>" +
       "<p class='lv-sub'>" + title + (cell(chosen, "Motif Class") ? " · " + esc(cell(chosen, "Motif Class")) : "") + "</p>" +
       "<div class='lv-big'>" + (api ? api.logoSVG(mid, "100%", 150) : "") +
       "<div class='lv-big-cap'><b>" + esc(mid) + "</b> · sequence logo, information content (bits)</div></div>" +
       "<div class='lv-save'><button type='button' data-fmt='png'>⬇ Logo PNG</button>" +
       "<button type='button' data-fmt='svg'>⬇ Logo SVG</button></div>" +
-      "<h3 class='lv-h3b'>Motif Matrix</h3><p class='lv-sub'>Position probability matrix</p>" + mat;
+      "<h3 class='lv-h3b'>Motif Matrix</h3><p class='lv-sub'>" + matKind(mid) + "</p>" + matTable(mid) +
+      (R.matrices[mid] ? saveTools("lv-side-mat") : "");
+    var at = chosen;
+    wireSave("lv-side-mat", function () { return at; });
     el.querySelectorAll("button[data-fmt]").forEach(function (b) {
       b.onclick = function () { if (api && api.saveLogo) api.saveLogo(mid, b.getAttribute("data-fmt")); };
     });
@@ -253,27 +293,22 @@ REPORT_JS = r"""
     var open = $("lv-mats") && $("lv-mats").open, pick = $("lv-mat-pick") ? $("lv-mat-pick").value : null;
     $("lv-compare-body").innerHTML =
       "<div class='lv-chips'>" + chips + "</div>" +
+      "<h3 class='lv-cmp-h'>Motif Logos</h3>" +
       (lines.length ? "<div class='lv-cmp'>" + ruler + lines.join("") + "</div>" +
         "<p class='lv-hint'>Logos share one position scale (position 1 at the left), in information content (bits).</p>"
         : "<p class='lv-hint'>Tick a motif above to show it.</p>") +
-      "<details class='lv-mats' id='lv-mats'" + (open ? " open" : "") + "><summary>Motif Matrices</summary>" +
+      "<h3 class='lv-cmp-h'>Motif Matrices</h3>" +
+      "<details class='lv-mats' id='lv-mats'" + (open ? " open" : "") + "><summary>Show Motif Matrices</summary>" +
       "<div class='lv-mat-tools'><label>Matrix to show <select id='lv-mat-pick'>" + options + "</select></label>" +
-      "<button type='button' id='lv-mat-csv'>⬇ Matrix CSV</button></div><div id='lv-mat-body'></div></details>";
+      saveTools("lv-cmp-mat") + "</div><div id='lv-mat-body'></div></details>";
     if (pick !== null && compared.indexOf(+pick) >= 0) $("lv-mat-pick").value = pick;
     matrix();
     $("lv-mat-pick").onchange = matrix;
-    $("lv-mat-csv").onclick = function () {
-      var i = +$("lv-mat-pick").value, mid = cell(i, "Motif Matrix ID"), m = window.LV_DATA.matrices[mid];
-      var text = "Pos,A,C,G,T\n" + m.p.map(function (c, k) { return (k + 1) + "," + c.join(","); }).join("\n") + "\n";
-      download(new Blob([text], {type: "text/csv"}), "matrix_" + mid + "_" + cell(i, "Gene").replace(/[^A-Za-z0-9]+/g, "-") + ".csv");
-    };
+    wireSave("lv-cmp-mat", function () { return +$("lv-mat-pick").value; });
   }
   function matrix() {
-    var i = +$("lv-mat-pick").value, m = window.LV_DATA.matrices[cell(i, "Motif Matrix ID")];
-    $("lv-mat-body").innerHTML = "<table class='lv-mat'><thead><tr><th>Pos</th><th>A</th><th>C</th><th>G</th><th>T</th></tr></thead><tbody>" +
-      m.p.map(function (c, k) {
-        return "<tr><td>" + (k + 1) + "</td>" + c.map(function (v) { return "<td>" + v.toFixed(3) + "</td>"; }).join("") + "</tr>";
-      }).join("") + "</tbody></table><p class='lv-hint'>Position probability matrix.</p>";
+    var mid = cell(+$("lv-mat-pick").value, "Motif Matrix ID");
+    $("lv-mat-body").innerHTML = matTable(mid) + "<p class='lv-hint'>" + matKind(mid) + ".</p>";
   }
   function download(blob, name) {
     var a = document.createElement("a");
@@ -507,7 +542,50 @@ def _row_data(bundle):
         row_classes.append((cls or classes.get(name) or UNCLASSIFIED) if name else "")
     table = [c for c in ordered_columns(TABLE_COLUMNS) if c in columns]
     return dict(columns=columns, rows=rows, species=species, classes=row_classes,
-                table=table, short=SHORT_HEADERS)
+                table=table, short=SHORT_HEADERS, matrices=_matrix_files(bundle),
+                formats=[list(f) for f in MATRIX_FORMATS])
+
+
+# The matrix formats the report can save, in the viewer's order and with its extensions.
+MATRIX_FORMATS = (("CSV (counts)", ".csv"), ("MEME", ".meme"), ("JASPAR", ".jaspar"),
+                  ("TRANSFAC", ".transfac"))
+
+
+def _matrix_files(bundle):
+    """Return, per motif matrix ID, its counts and the text of each save format.
+
+    The files are written here by the same code as the viewer's "Save matrix", with
+    the matrix ID as the motif ID and the motif name as its name.
+    """
+    out = {}
+    for row in bundle.full_rows:
+        mid = str(row.get(MATRIX_ID_COLUMN) or "").strip()
+        if not mid or mid in out:
+            continue
+        try:
+            pfm = parse_pfm(row.get(PFM_COLUMN, ""))
+        except ValueError:
+            pfm = None
+        if pfm is None:
+            continue
+        name = str(row.get(MOTIF_NAME) or "").strip() or mid
+        try:
+            texts = [to_matrix_csv(pfm), to_meme(pfm, mid, name), to_jaspar(pfm, mid, name),
+                     to_transfac(pfm, mid, name)]
+        except ValueError:
+            continue
+        out[mid] = dict(counts=[[float(v) for v in pfm.counts[b]] for b in BASES],
+                        files=dict(zip((f for f, _ in MATRIX_FORMATS), texts)))
+    return out
+
+
+def _brand_html():
+    """Return the Lverage logo for the header, embedded so the page stays one file."""
+    data = load_logo_bytes()
+    if not data:
+        return ""
+    return ('<div class="lv-brand"><img alt="Lverage" src="data:image/jpeg;base64,'
+            + base64.b64encode(data).decode("ascii") + '"></div>')
 
 
 def _meta_line(bundle):
@@ -560,7 +638,8 @@ def build_report(run_dir):
     head = head.replace("<title>Lverage circos</title>",
                         f"<title>{escape(name)} · Lverage report</title>")
     head = head.replace("</style>", REPORT_CSS + "</style>\n<script>" + THEME_JS + "</script>")
-    intro = (f'<div class="lv-head"><h1>{escape(name)}</h1><p>{escape(_meta_line(bundle))}</p></div>\n'
+    intro = (f'<div class="lv-head">{_brand_html()}<div><h1>{escape(name)}</h1>'
+             f'<p>{escape(_meta_line(bundle))}</p></div></div>\n'
              '<h2 class="lv-fig">Run Overview</h2>\n'
              '<p class="lv-cap">Query genes linked to their predicted JASPAR motifs. Left: query genes grouped by species (inferred from the gene-name '
              'prefix). Right: predicted JASPAR motifs grouped by motif class. Each ribbon links a '

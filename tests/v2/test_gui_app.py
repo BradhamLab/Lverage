@@ -686,7 +686,8 @@ class AppTests(unittest.TestCase):
         html = [m.value for m in at.tabs[1].markdown if 'class="lv-cmp"' in m.value]
         self.assertEqual(len(html), 1)
         self.assertEqual(html[0].count('class="lv-cmp-row"'), 2)
-        self.assertEqual(at.tabs[1].expander[0].label, "Motif Matrices")
+        self.assertEqual(at.tabs[1].expander[0].label, "Show Motif Matrices")
+        self.assertEqual([h.value for h in at.tabs[1].subheader], ["Motif Logos", "Motif Matrices"])
         self.assertFalse(at.tabs[1].expander[0].proto.expanded)   # folded away until opened
         self.assertEqual([h.value for h in at.tabs[1].header], ["Motif Comparison"])
         # ticks from the All Results tab are added; the motifs from tab 1 stay

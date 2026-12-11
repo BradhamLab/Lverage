@@ -190,13 +190,14 @@ The report needs only the base install (no `[gui]` extra). It has:
 - **Run Overview**: the interactive circos plot of genes, motifs and motif classes.
   Click a gene, motif, class or ribbon to lock it; lock several to combine them.
 - **Circos Selection Rows**: the result rows behind what is locked, with a logo per
-  row. Click a row for its motif logo (save as PNG or SVG) and count matrix.
+  row. Click a row for its motif logo (save as PNG or SVG) and count matrix (save as
+  CSV counts, MEME, JASPAR or TRANSFAC).
   "Download CSV" and "Download Excel" save the selection with every column of
   `results_full.csv` except the PFM; the Excel file has each row's motif logo as a
   picture in its first column.
 - **Ticked rows**: tick the boxes at the left of rows, then "Add to Comparison" to
   stack their logos on one position scale under **Motif Comparison** (with a folded
-  "Motif Matrices" section and a matrix CSV download), or "Ticked CSV" / "Ticked
+  "Motif Matrices" section that saves the chosen matrix in the same formats), or "Ticked CSV" / "Ticked
   Excel" to save only those rows (the Excel file again with logo pictures).
 - A light/dark switch that is remembered between visits.
 
@@ -245,9 +246,10 @@ your system.
   Rows**, beside the motif logo and count matrix of the clicked row. "Show Summary
   Figures" opens the spoke wheel, flow chart and per-gene ledger. See the
   [user guide](docs/user_guide.rst).
-- **Comparisons**: the logos of the motifs you add, stacked on one position scale,
-  with a "Motifs shown" picker, "Clear Comparison" and a folded "Motif Matrices"
-  section.
+- **Comparisons**: under **Motif Logos**, the logos of the motifs you add, stacked on
+  one position scale, with a "Motifs shown" picker and "Clear Comparison"; under
+  **Motif Matrices**, "Show Motif Matrices" opens the count matrix of a chosen motif
+  with the same save formats.
 - **All Results**: a filterable table of `results.csv` or, when it is present,
   `results_full.csv` (toggle between them). Filters cover gene, search by column,
   "only rows with a motif", the circos selection and, for the full file, numeric
@@ -267,6 +269,8 @@ full name. Downloads:
   Comparison" adds their motifs to the Comparisons tab (motifs already there stay),
   and "Ticked CSV" / "Ticked Excel" save only them. Ticks are shared between the
   Overview and All Results tables, so a row ticked in one is ticked in the other.
+- With a table in full screen (the ⛶ button at its top right), these buttons stay
+  pinned at the bottom of the screen.
 
 ## Legacy Command-Line Workflow
 

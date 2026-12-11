@@ -207,9 +207,10 @@ def _motif_panel(rows, index, logo_colours=None, key_prefix="results"):
     return pfm
 
 
-def _matrix_panel(rows, index, pfm, key_prefix="results"):
+def _matrix_panel(rows, index, pfm, key_prefix="results", title=True):
     """Bottom panel: the counts matrix, saved in a chosen motif format."""
-    _section("Motif Matrix", 3)
+    if title:
+        _section("Motif Matrix", 3)
     if index is None:
         _placeholder("The motif matrix appears here once a row is selected.")
         return
@@ -434,6 +435,7 @@ def _comparison_section(logo_colours):
         st.button("Clear Comparison", on_click=_clear_compare, width="stretch",
                   key="compare_clear")
     picked = [e for e in entries if e["label"] in shown]
+    _section("Motif Logos", 3)
     background, border, _ = LOGO_CARD[_theme_type()]
     ink = "#FFFFFF" if _theme_type() == "dark" else "#000000"
     html = comparison_html(picked, logo_colours, (background, border, ink))
@@ -441,7 +443,8 @@ def _comparison_section(logo_colours):
         st.markdown(html, unsafe_allow_html=True)
         st.markdown('<p class="lv-cmp-note">Logos share one position scale (position 1 at '
                     "the left), in information content (bits).</p>", unsafe_allow_html=True)
-    with st.expander("Motif Matrices", expanded=False):
+    _section("Motif Matrices", 3)
+    with st.expander("Show Motif Matrices", expanded=False):
         choice = st.selectbox("Matrix to show", labels, key="compare_matrix_" + digest)
         entry = entries[labels.index(choice)]
         try:
@@ -450,7 +453,7 @@ def _comparison_section(logo_colours):
             st.error(md_text(error))
             return
         _matrix_panel({entry["index"]: entry["row"]}, entry["index"], pfm,
-                      key_prefix="compare")
+                      key_prefix="compare", title=False)
 
 
 def _comparisons_tab(logo_colours):
@@ -498,6 +501,10 @@ def _table_with_panels(rows, columns, indices, key_parts, state_key, logo_colour
     every = row_identities(rows)
     default = _apply_ticks(state_key, key, [every[i] for i in indices])
     with left:
+        # The table and its buttons share a container: when the table is shown full
+        # screen, the CSS in theme.py pins the button bar to the foot of the screen.
+        wrap = st.container(key=f"lv-tablewrap{state_key}")
+    with wrap:
         event = st.dataframe(
             _to_frame(rows, indices, columns), on_select="rerun",
             selection_mode=["multi-row", "single-cell"], hide_index=False,
@@ -513,10 +520,12 @@ def _table_with_panels(rows, columns, indices, key_parts, state_key, logo_colour
     selected = selected_row_index((), indices, event.selection.cells)
     if selected is None and ticked:        # no cell clicked: show the last ticked row
         selected = indices[ticked[-1]]
-    with left:
+    with wrap:
         picked = [indices[p] for p in ticked]
         chosen = compare_entries(rows, picked)
         saved = ordered_columns(download_columns or columns)
+        bar = st.container(key=f"lv-actions{state_key}")
+    with bar:
         go, csv_col, xlsx_col, note = st.columns([1.35, 1, 1, 1.6],
                                                  vertical_alignment="center")
         with csv_col:

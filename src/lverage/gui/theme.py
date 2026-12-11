@@ -291,6 +291,26 @@ DARK_ON_PRIMARY_CSS = """
 """
 
 
+# A table shown full screen covers the page, buttons included. While it is (its toolbar
+# then has "Close fullscreen"), the table leaves room at the bottom and its button bar
+# (Add to Comparison, ticked downloads) is pinned there, above the full-screen frame.
+FULLSCREEN_BAR_HEIGHT = 72
+_FULLSCREEN = '[class*="st-key-lv-tablewrap"]:has(button[aria-label="Close fullscreen"])'
+
+
+def fullscreen_bar_css(background, border):
+    """Return the CSS that keeps a table's buttons on screen while it is full screen."""
+    return (
+        f'{_FULLSCREEN} [data-testid="stFullScreenFrame"]:has(button[aria-label="Close fullscreen"]) '
+        f"{{ padding-bottom: {FULLSCREEN_BAR_HEIGHT + 8}px !important; }}"
+        f'{_FULLSCREEN} [class*="st-key-lv-actions"] {{ position: fixed; left: 0; right: 0; '
+        f"bottom: 0; z-index: 1000100; height: {FULLSCREEN_BAR_HEIGHT}px; box-sizing: border-box; "
+        f"padding: 12px 24px; background: {background}; border-top: 1px solid {border}; "
+        "display: flex; align-items: center; }"
+        f'{_FULLSCREEN} [class*="st-key-lv-actions"] > div {{ width: 100%; }}'
+    )
+
+
 def style_block(theme_type="light"):
     """Return the ``<style>`` element for the footer, logo card and accessibility rules.
 
@@ -306,6 +326,10 @@ def style_block(theme_type="light"):
         HTML for one ``<style>`` element.
     """
     extra = DARK_ON_PRIMARY_CSS if theme_type == "dark" else ""
+    if theme_type == "dark":
+        extra += fullscreen_bar_css(DARK_THEME["backgroundColor"], "#2E4A50")
+    else:
+        extra += fullscreen_bar_css(LIGHT_THEME["backgroundColor"], "#D5DEDC")
     return f"<style>{STYLE_CSS}{extra}</style>"
 
 

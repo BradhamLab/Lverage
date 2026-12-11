@@ -90,10 +90,6 @@ class ExcelTests(unittest.TestCase):
                          sum(1 for r in rows if r.get("Motif Matrix ID")))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class CompareTests(unittest.TestCase):
     def rows(self):
         long_pfm = '{"A":[10,0,0,5,1,1],"C":[0,10,0,5,1,1],"G":[0,0,10,0,1,8],"T":[0,0,0,0,7,0]}'
@@ -124,3 +120,16 @@ class DarkTextOnPrimaryTests(unittest.TestCase):
         self.assertIn('[data-baseweb="tag"]', style_block("dark"))
         self.assertIn("stBaseButton-primary", style_block("dark"))
         self.assertNotIn('[data-baseweb="tag"]', style_block("light"))
+
+
+class FullscreenBarTests(unittest.TestCase):
+    def test_button_bar_is_pinned_while_a_table_is_full_screen(self):
+        from lverage.gui.theme import style_block
+        for theme in ("light", "dark"):
+            css = style_block(theme)
+            self.assertIn('[class*="st-key-lv-tablewrap"]:has(button[aria-label="Close fullscreen"])', css)
+            self.assertIn('[class*="st-key-lv-actions"] { position: fixed;', css)
+
+
+if __name__ == "__main__":
+    unittest.main()

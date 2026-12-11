@@ -43,6 +43,23 @@ class ReportTests(unittest.TestCase):
                      "xl/styles.xml", "xl/drawings/drawing1.xml", "image/png", "Motif Logo"):
             self.assertIn(part, html)
 
+    def test_header_has_the_lverage_logo(self):
+        html = report.build_report(FIXTURE)
+        self.assertIn('<div class="lv-brand"><img alt="Lverage" src="data:image/jpeg;base64,', html)
+
+    def test_matrices_can_be_saved_as_counts_and_motif_formats(self):
+        data = embedded_rows(report.build_report(FIXTURE))
+        self.assertEqual([f for f, _ in data["formats"]],
+                         ["CSV (counts)", "MEME", "JASPAR", "TRANSFAC"])
+        self.assertTrue(data["matrices"])
+        for mid, entry in data["matrices"].items():
+            self.assertEqual(len(entry["counts"]), 4)                  # A, C, G, T
+            files = entry["files"]
+            self.assertTrue(files["CSV (counts)"].startswith("base,1"))
+            self.assertIn("MOTIF " + mid, files["MEME"])
+            self.assertTrue(files["JASPAR"].startswith(">" + mid))
+            self.assertIn("ID  " + mid, files["TRANSFAC"])
+
     def test_rows_carry_species_and_class_without_pfm(self):
         data = embedded_rows(report.build_report(FIXTURE))
         self.assertNotIn("Motif PFM JSON", data["columns"])
