@@ -92,3 +92,27 @@ class ExcelTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CompareTests(unittest.TestCase):
+    def rows(self):
+        long_pfm = '{"A":[10,0,0,5,1,1],"C":[0,10,0,5,1,1],"G":[0,0,10,0,1,8],"T":[0,0,0,0,7,0]}'
+        return [{"Gene": "G1", "Motif Matrix ID": "MA1.1", "Motif Name": "FOXA", "Motif PFM JSON": PFM},
+                {"Gene": "G2", "Motif Matrix ID": "", "Motif Name": "", "Motif PFM JSON": ""},
+                {"Gene": "G3", "Motif Matrix ID": "MA2.1", "Motif Name": "SOX2",
+                 "Motif PFM JSON": long_pfm}]
+
+    def test_entries_skip_rows_without_motif_and_repeats(self):
+        from lverage.gui.compare import compare_entries
+        entries = compare_entries(self.rows(), [0, 1, 2, 0])
+        self.assertEqual([e["index"] for e in entries], [0, 2])
+        self.assertEqual(entries[0]["label"], "MA1.1 FOXA · G1 · row 1")
+
+    def test_logos_share_one_position_scale(self):
+        from lverage.gui.compare import COLUMN_PX, compare_entries, comparison_html
+        html = comparison_html(compare_entries(self.rows(), [0, 2]))
+        self.assertEqual(html.count('class="lv-cmp-row"'), 2)
+        self.assertIn(f'width="{4 * COLUMN_PX}"', html)       # 4 positions
+        self.assertIn(f'width="{6 * COLUMN_PX}"', html)       # 6 positions, same scale
+        self.assertEqual(html.count(f'<span style="width:{COLUMN_PX}px">'), 6)   # ruler to 6
+        self.assertEqual(comparison_html([]), "")

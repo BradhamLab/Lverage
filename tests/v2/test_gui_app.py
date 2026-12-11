@@ -71,15 +71,15 @@ class AppTests(unittest.TestCase):
         at = self.run_app()
         self.assertEqual(len(at.exception), 0)
         self.assertEqual([t.label for t in at.tabs],
-                         ["Overview", "Results Tables", "Errors", "Run Info"])
+                         ["Overview", "Comparisons", "Errors", "Run Info"])
         self.assertTrue(any("5 of 5 rows" in m.value for m in at.tabs[1].markdown))
         self.assertTrue(any("Select a row" in i.value for i in at.info))
 
     def test_layout_two_columns_two_panels(self):
         at = self.run_app()
-        cols = [c for c in at.tabs[1].columns]
-        self.assertAlmostEqual(cols[-2].proto.weight, 0.62)    # table ~62%, motif panels ~38%
-        self.assertAlmostEqual(cols[-1].proto.weight, 0.38)
+        weights = [round(c.proto.weight, 2) for c in at.tabs[1].columns]
+        self.assertIn(0.62, weights)                          # table ~62%, motif panels ~38%
+        self.assertIn(0.38, weights)
         self.assertEqual(self.panel_heights(at), [400, 400])
         self.assertEqual(list(at.sidebar.selectbox), [])  # the controls are in the top bar
 
@@ -134,7 +134,7 @@ class AppTests(unittest.TestCase):
         proto = table_state(at).proto
         enum = proto.DESCRIPTOR.fields_by_name["selection_mode"].enum_type
         modes = [enum.values_by_number[m].name for m in proto.selection_mode]
-        self.assertEqual(modes, ["SINGLE_CELL"])
+        self.assertEqual(modes, ["MULTI_ROW", "SINGLE_CELL"])   # ticks to compare, a click to show
 
     def test_cell_click_wins_over_ticked_row(self):
         at = self.run_app()
@@ -435,7 +435,7 @@ class AppTests(unittest.TestCase):
         self.assertFalse(run.exists())
         self.assertIn("renamed\\.run", at.title[0].value)
         self.assertEqual([t.label for t in at.tabs],
-                         ["Overview", "Results Tables", "Errors", "Run Info"])
+                         ["Overview", "Comparisons", "Errors", "Run Info"])
         self.assertTrue(any("5 of 5 rows" in m.value for m in at.tabs[1].markdown))
 
     def test_cancelled_rename_changes_nothing(self):
@@ -540,7 +540,7 @@ class AppTests(unittest.TestCase):
     def test_logo_colour_choice(self):
         from lverage.gui.theme import CLASSIC, COLOURBLIND_SAFE
         at = self.run_app()
-        box = [b for b in at.selectbox if b.label == "Logo Colours"][0]
+        box = [b for b in at.selectbox if b.label == "Color Preference"][0]
         self.assertEqual(list(box.options), ["Colour-blind safe", "Classic"])
         self.assertEqual(box.value, "Colour-blind safe")
         self.select(at, 0)
@@ -548,7 +548,7 @@ class AppTests(unittest.TestCase):
             svg = self.logo_card(at, index)
             self.assertIn(COLOURBLIND_SAFE["A"], svg)
             self.assertNotIn(CLASSIC["A"], svg)
-        [b for b in at.selectbox if b.label == "Logo Colours"][0].set_value("Classic").run()
+        [b for b in at.selectbox if b.label == "Color Preference"][0].set_value("Classic").run()
         for index in (0, 1):
             svg = self.logo_card(at, index)
             self.assertIn(CLASSIC["A"], svg)
@@ -662,6 +662,47 @@ class AppTests(unittest.TestCase):
         self.assertIn('"label": "Global ID %"', proto.columns)
         box = [b for b in at.tabs[1].selectbox if b.label == "Format"][0]
         self.assertEqual(box.value, "CSV (counts)")
+
+    def tick(self, at, tab, positions):
+        table = at.tabs[tab].get("dataframe")[0]
+        at.session_state[table.key] = {"selection": {"rows": list(positions), "columns": [],
+                                                     "cells": []}}
+        at.run()
+
+    def test_compare_ticked_rows_opens_comparisons_tab(self):
+        at = self.run_with_pins(["q:GENE1"])
+        button = [b for b in at.tabs[0].button if b.label.startswith("Compare Selected")][0]
+        self.assertTrue(button.disabled)
+        self.tick(at, 0, [0, 1])
+        button = [b for b in at.tabs[0].button if b.label.startswith("Compare Selected")][0]
+        self.assertEqual(button.label, "Compare Selected (2)")
+        button.click().run()
+        self.assertEqual(len(at.exception), 0)
+        self.assertEqual(at.session_state["lv_main_tab"], "Comparisons")
+        entries = at.session_state["_compare_entries"]
+        self.assertEqual(len(entries), 2)
+        html = [m.value for m in at.tabs[1].markdown if "lv-cmp" in m.value]
+        self.assertEqual(len(html), 1)
+        self.assertEqual(html[0].count('class="lv-cmp-row"'), 2)
+        self.assertEqual(at.tabs[1].expander[0].label, "Motif Matrices")
+        self.assertFalse(at.tabs[1].expander[0].proto.expanded)   # folded away until opened
+        self.assertEqual([h.value for h in at.tabs[1].header][:2],
+                         ["Motif Comparison", "All Results"])
+        [b for b in at.tabs[1].button if b.label == "Clear Comparison"][0].click().run()
+        self.assertEqual(at.session_state["_compare_entries"], [])
+        self.assertTrue(any("Nothing to compare yet" in i.value for i in at.tabs[1].info))
+
+    def test_ticked_row_shows_in_panel_without_a_cell_click(self):
+        at = self.run_app()
+        self.tick(at, 1, [1])
+        self.assertTrue(any("MA0002" in h for h in headings(at)))
+
+    def test_banner_summary_counts_completed_genes(self):
+        at = self.run_app()
+        caption = at.caption[0].value
+        self.assertIn("Completed: ", caption)
+        self.assertIn(" genes", caption)
+        self.assertNotIn("Completion: completed", caption)
 
     def test_circos_ribbon_selection(self):
         at = self.run_with_pins(["q:GENE2|R:Homeodomain"])

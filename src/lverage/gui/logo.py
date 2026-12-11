@@ -92,7 +92,7 @@ _CIRCOS_MIN_BITS = 0.03
 _CIRCOS_CAP = 71.6
 
 
-def circos_logo_svg(pfm, *, colors=None, height=110):
+def circos_logo_svg(pfm, *, colors=None, height=110, width=None):
     """Render a sequence logo drawn exactly like the circos plot's logos.
 
     Letters are stacked by information content (bits) on a 0 to 2 bit scale with no
@@ -106,6 +106,8 @@ def circos_logo_svg(pfm, *, colors=None, height=110):
         Fill colour for each of A, C, G and T; defaults to ``COLOURS``.
     height : int, optional
         Height in pixels.
+    width : int, optional
+        Width in pixels; by default the logo fills its container's width.
 
     Returns
     -------
@@ -116,7 +118,8 @@ def circos_logo_svg(pfm, *, colors=None, height=110):
     probs = probabilities(pfm)
     ic = information_content(pfm)
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {pfm.width} 2" '
-           f'preserveAspectRatio="none" width="100%" height="{height}" '
+           f'preserveAspectRatio="none" width="{"100%" if width is None else width}" '
+           f'height="{height}" '
            'style="display:block" role="img" aria-label="Sequence logo">']
     for i in range(pfm.width):
         y = 2.0

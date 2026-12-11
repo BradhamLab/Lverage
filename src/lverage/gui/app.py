@@ -13,6 +13,7 @@ from lverage.gui.bundle import (
     resolve_output_dir, rows_to_csv, selected_row_index, with_evalues)
 from lverage.gui.circos import (
     circos_data, data_json, describe_pin, motif_classes, selection_indices)
+from lverage.gui.compare import compare_entries, comparison_html
 from lverage.gui.excel import rows_to_xlsx
 from lverage.gui.logo import circos_logo_png, circos_logo_svg, circos_logo_svg_file
 from lverage.gui.motif_formats import (
@@ -53,6 +54,10 @@ CIRCOS_INDICES_STATE_KEY = "_circos_indices"
 LOGO_SCHEME_STATE_KEY = "logo_colour_choice"
 RENAMED_STATE_KEY = "_renamed_runs"
 RENAME_DONE_STATE_KEY = "_rename_done"
+COMPARE_STATE_KEY = "_compare_entries"
+TABS_KEY = "lv_main_tab"
+COMPARE_TAB = "Comparisons"
+TAB_LABELS = ["Overview", COMPARE_TAB, "Errors", "Run Info"]
 PENDING_RUN_STATE_KEY = "_pending_run_choice"
 TABLE_KEY_PREFIX = "results_table_"
 CIRCOS_HINT = ("Click a gene, motif, group or ribbon in the plot to lock it; its result rows "
@@ -326,6 +331,59 @@ def _results_tab(bundle, logo_colours, pins=()):
                        INDICES_STATE_KEY, logo_colours)
 
 
+def _start_compare(entries):
+    """Button callback: compare these entries and open the Comparisons tab."""
+    st.session_state[COMPARE_STATE_KEY] = list(entries)
+    st.session_state[TABS_KEY] = COMPARE_TAB
+
+
+def _clear_compare():
+    """Button callback: empty the comparison."""
+    st.session_state[COMPARE_STATE_KEY] = []
+
+
+def _comparison_section(logo_colours):
+    """Show the compared motifs' logos stacked, with their matrices folded away below."""
+    entries = st.session_state.get(COMPARE_STATE_KEY) or []
+    if not entries:
+        st.info("Nothing to compare yet. Tick the boxes at the left of rows in a table "
+                "(under the circos plot or below), then press Compare Selected.")
+        return
+    labels = [e["label"] for e in entries]
+    digest = hashlib.sha1(repr(labels).encode()).hexdigest()[:10]
+    pick, clear = st.columns([5, 1], vertical_alignment="bottom")
+    with pick:
+        shown = st.multiselect("Motifs shown", labels, default=labels,
+                               key="compare_shown_" + digest)
+    with clear:
+        st.button("Clear Comparison", on_click=_clear_compare, width="stretch",
+                  key="compare_clear")
+    picked = [e for e in entries if e["label"] in shown]
+    html = comparison_html(picked, logo_colours, LOGO_CARD[_theme_type()])
+    if html:
+        st.markdown(html, unsafe_allow_html=True)
+        st.caption("Logos share one position scale (position 1 at the left), in "
+                   "information content (bits).")
+    with st.expander("Motif Matrices", expanded=False):
+        choice = st.selectbox("Matrix to show", labels, key="compare_matrix_" + digest)
+        entry = entries[labels.index(choice)]
+        try:
+            pfm = parse_pfm(entry["row"].get(HIDDEN_COLUMN, ""))
+        except ValueError as error:
+            st.error(md_text(error))
+            return
+        _matrix_panel({entry["index"]: entry["row"]}, entry["index"], pfm,
+                      key_prefix="compare")
+
+
+def _comparisons_tab(bundle, logo_colours, pins):
+    """Render the Comparisons tab: the motif comparison, then every result row."""
+    _section("Motif Comparison")
+    _comparison_section(logo_colours)
+    _section("All Results")
+    _results_tab(bundle, logo_colours, pins)
+
+
 def _compact_with_evalues(bundle):
     """Return the compact rows and columns with the BLAST E-value from the full file."""
     return with_evalues(bundle.results, bundle.result_columns, bundle.full_rows)
@@ -359,7 +417,7 @@ def _table_with_panels(rows, columns, indices, key_parts, state_key, logo_colour
     with left:
         event = st.dataframe(
             _to_frame(rows, indices, columns), on_select="rerun",
-            selection_mode="single-cell", hide_index=False,
+            selection_mode=["multi-row", "single-cell"], hide_index=False,
             column_config={
                 EVALUE_COLUMN: st.column_config.NumberColumn(format="%.3g"),
                 RATIO_COLUMN: st.column_config.NumberColumn(
@@ -367,7 +425,24 @@ def _table_with_panels(rows, columns, indices, key_parts, state_key, logo_colour
                 GLOBAL_COLUMN: st.column_config.NumberColumn(
                     "Global ID %", help="Global Alignment Identity Percent")},
             width="stretch", height=TABLE_HEIGHT, key=key)
+    ticked = [p for p in event.selection.rows if 0 <= p < len(indices)]
     selected = selected_row_index((), indices, event.selection.cells)
+    if selected is None and ticked:        # no cell clicked: show the last ticked row
+        selected = indices[ticked[-1]]
+    with left:
+        chosen = compare_entries(rows, [indices[p] for p in ticked])
+        go, note = st.columns([1, 2], vertical_alignment="center")
+        with go:
+            st.button(f"Compare Selected ({len(chosen)})", key=f"{state_key}_compare",
+                      type="primary", disabled=not chosen, width="stretch",
+                      on_click=_start_compare, args=(chosen,),
+                      help="Stack the logos of the ticked rows in the Comparisons tab.")
+        with note:
+            st.caption("Tick the boxes at the left of the rows to compare their motifs."
+                       if not ticked else
+                       f"{len(ticked)} row{'s' if len(ticked) != 1 else ''} ticked"
+                       + ("" if len(chosen) == len(ticked) else
+                          f"; {len(ticked) - len(chosen)} without a motif left out") + ".")
     with right:
         with st.container(height=PANEL_HEIGHT, border=True):
             # Both tables can show these panels at once, so their widgets need own keys.
@@ -638,6 +713,22 @@ def _rename_section(run_dir, holder):
             _confirm_rename(run_dir, new_name)
 
 
+def _run_summary(metadata):
+    """Return the one-line run summary under the title, e.g. "Completed: 25/25 genes"."""
+    done = _get(metadata, "summary", "genes_completed")
+    total = _get(metadata, "summary", "genes_total")
+    failed = _get(metadata, "summary", "genes_failed")
+    status = str(_get(metadata, "completion"))
+    parts = [f"Completed: {md_text(done)}/{md_text(total)} genes"]
+    if isinstance(done, int) and isinstance(total, int) and total > 0:
+        parts[0] += f" ({100 * done / total:.0f}%)"
+    parts.append(f"Failed: {md_text(failed)}")
+    if status != "completed":
+        parts.append(f"Status: {md_text(status)}")
+    parts.append(f"BLAST databases: {md_text(_get(metadata, 'references', 'blast_databases', 'mode'))}")
+    return " \\| ".join(parts)
+
+
 def _run_title(run_dir):
     """Return the name shown for a run: its folder name.
 
@@ -701,11 +792,7 @@ def _page():
 
     with heading:
         st.title(md_text(_run_title(path)))
-        st.caption(
-            f"Completion: {meta('completion')} \\| "
-            f"Genes: {meta('summary', 'genes_completed')}/{meta('summary', 'genes_total')} "
-            f"completed, {meta('summary', 'genes_failed')} failed \\| "
-            f"BLAST databases: {meta('references', 'blast_databases', 'mode')}")
+        st.caption(_run_summary(md))
     for name in bundle.missing:
         st.warning(f"Expected file not found: {md_text(name)}")
     for warning in bundle.warnings:
@@ -716,18 +803,19 @@ def _page():
     with colour_col:
         schemes = list(LOGO_SCHEMES)
         remembered = st.session_state.get(LOGO_SCHEME_STATE_KEY, DEFAULT_LOGO_SCHEME)
-        scheme = st.selectbox("Logo Colours", schemes,
+        scheme = st.selectbox("Color Preference", schemes,
+                              help="Letter colours of the sequence logos.",
                               index=schemes.index(remembered) if remembered in schemes else 0)
         st.session_state[LOGO_SCHEME_STATE_KEY] = scheme
     logo_colours = logo_colours_for(scheme, _theme_type())
     circos_logos = {"light": logo_colours_for(scheme, "light"),
                     "dark": logo_colours_for(scheme, "dark")}
     tab_overview, tab_results, tab_errors, tab_info = st.tabs(
-        ["Overview", "Results Tables", "Errors", "Run Info"])
+        TAB_LABELS, key=TABS_KEY, on_change="rerun")
     with tab_overview:
         pins = _overview_tab(bundle, logo_colours, circos_logos)
     with tab_results:
-        _results_tab(bundle, logo_colours, pins)
+        _comparisons_tab(bundle, logo_colours, pins)
     with tab_errors:
         if "errors.csv" in bundle.missing:
             st.info("No errors file to show.")

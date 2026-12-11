@@ -224,6 +224,18 @@ STYLE_CSS = """
 .st-key-lv-topbar [data-testid="stCaptionContainer"] { opacity: 0.9; }
 .st-key-lv-topbar [data-testid="stWidgetLabel"] p, .st-key-lv-topbar .lv-label {
   color: #1F2A2E; font-weight: 700; font-size: 0.95rem; }
+/* Motif comparison: logos stacked on one position scale. */
+.lv-cmp { border: 1px solid; border-radius: 8px; padding: 10px 14px; overflow-x: auto;
+  forced-color-adjust: none; }
+.lv-cmp-row { display: grid; grid-template-columns: 230px max-content; align-items: center;
+  gap: 14px; padding: 6px 0; border-bottom: 1px solid color-mix(in srgb, currentColor 15%, transparent); }
+.lv-cmp-row:last-child { border-bottom: 0; }
+.lv-cmp-label { font-size: 0.85rem; line-height: 1.35; }
+.lv-cmp-label b { display: block; font-size: 0.95rem; }
+.lv-cmp-label span { opacity: 0.8; }
+.lv-cmp-ruler { padding: 0 0 2px; }
+.lv-cmp-ticks { display: flex; font-size: 0.75rem; opacity: 0.75; font-variant-numeric: tabular-nums; }
+.lv-cmp-ticks span { text-align: center; }
 .lv-label { margin: 0 0 0.25rem; line-height: 1.6; }
 .st-key-lv-topbar [data-testid="stMarkdownContainer"]:has(.lv-label) { margin-bottom: -0.75rem; }
 .lv-footer { margin-top: 2rem; padding-top: 0.75rem; font-size: 0.8rem; line-height: 1.5;
