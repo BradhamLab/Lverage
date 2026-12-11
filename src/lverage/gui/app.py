@@ -11,7 +11,9 @@ from lverage.gui.bundle import (
     BundleError, FULL_FILE, MATRIX_ID_COLUMN, PFM_COLUMN, filter_numeric, filter_rows,
     find_runs, has_motif, load_bundle, md_text, numeric_extent, parse_pfm,
     resolve_output_dir, rows_to_csv, selected_row_index)
-from lverage.gui.logo import logo_svg
+from lverage.gui.circos import (
+    circos_data, data_json, describe_pin, motif_classes, selection_indices)
+from lverage.gui.logo import circos_logo_svg
 from lverage.gui.motif_formats import (
     download_basename, motif_id_for, motif_name_for, to_jaspar, to_matrix_csv,
     to_meme, to_transfac)
@@ -21,7 +23,7 @@ from lverage.gui.overview import (
 from lverage.gui.overview_svg import (
     esc, flow_svg, inspector_html, ledger_html, top_motifs_html, wheel_svg)
 from lverage.gui.theme import (
-    DEFAULT_LOGO_SCHEME, LOGO_SCHEMES, chart_palette, footer_html, load_logo_bytes,
+    DEFAULT_LOGO_SCHEME, LOGO_CARD, LOGO_SCHEMES, chart_palette, logo_colours_for, footer_html, load_logo_bytes,
     style_block)
 from lverage.run_naming import read_run_name, rename_block_reason, rename_run
 
@@ -39,18 +41,23 @@ FORMATS = {"MEME": (to_meme, ".meme"), "JASPAR": (to_jaspar, ".jaspar"),
            "TRANSFAC": (to_transfac, ".transfac")}
 FORMAT_STATE_KEY = "motif_format_choice"
 INDICES_STATE_KEY = "_results_indices"
+CIRCOS_INDICES_STATE_KEY = "_circos_indices"
 LOGO_SCHEME_STATE_KEY = "logo_colour_choice"
 RENAMED_STATE_KEY = "_renamed_runs"
 PENDING_RUN_STATE_KEY = "_pending_run_choice"
 TABLE_KEY_PREFIX = "results_table_"
+CIRCOS_HINT = ("Click a gene, motif, group or ribbon in the plot to lock it; its result rows "
+               "appear here. Click it again to unlock it, or click the plot background to "
+               "clear.")
 
 # Streamlit cannot measure the viewport, so "equal squares" here means two equal-width
 # columns with fixed pixel heights, not exact squares. The table is as tall as the two
 # stacked panels plus the 1rem (16 px) gap Streamlit puts between them.
 PANEL_HEIGHT = 400
 PANEL_GAP = 16
+# Top bar: logo, run title, run picker, logo colours, rename.
+TOP_BAR_COLUMNS = [1.1, 5, 2, 1.6, 1.2]
 TABLE_HEIGHT = 2 * PANEL_HEIGHT + PANEL_GAP
-LOGO_MAX_HEIGHT = 135
 MATRIX_TABLE_HEIGHT = 180
 
 
@@ -126,6 +133,16 @@ def _placeholder(text):
     st.caption(text)
 
 
+def _logo_card(pfm, colours, label=""):
+    """Return a motif logo in a card styled like the circos plot's logo boxes."""
+    background, border, ink = LOGO_CARD[_theme_type()]
+    caption = (f'<div class="lv-logo-cap"><b>{esc(label)}</b> · sequence logo, '
+               "information content (bits)</div>") if label else ""
+    return (f'<div class="lv-logo-card lv-logo-circos" style="background:{background};'
+            f'border-color:{border};color:{ink}">' + circos_logo_svg(pfm, colors=colours)
+            + caption + "</div>")
+
+
 def _motif_panel(rows, index, logo_colours=None):
     """Top panel: motif name, logo and the motif download. Returns the parsed PFM or None."""
     if index is None:
@@ -149,9 +166,9 @@ def _motif_panel(rows, index, logo_colours=None):
         f"<small>Species: {md_text(row.get('Ortholog Species') or 'unknown')} \\| "
         f"DBD identity: {md_text(row.get('JASPAR Tool DBD Identity Ratio') or 'unknown')}"
         "</small>", unsafe_allow_html=True)
-    st.markdown('<div class="lv-logo-card">'
-                + logo_svg(pfm, max_height=LOGO_MAX_HEIGHT, colors=logo_colours)
-                + "</div>", unsafe_allow_html=True)
+    st.markdown(_logo_card(pfm, logo_colours,
+                           row.get(MATRIX_ID_COLUMN) or row.get("Motif Name") or ""),
+                unsafe_allow_html=True)
     pick, save = st.columns([1, 1], vertical_alignment="bottom")
     with pick:
         choice = st.selectbox("Format", list(FORMATS),
@@ -220,8 +237,12 @@ def _range_filters(rows):
     return ranges, extents, evalue_max, (evalue_extent[1] if evalue_extent else None)
 
 
-def _results_tab(bundle, logo_colours):
-    """Render the Results tables tab: file toggle, filters, table and the motif panels."""
+def _results_tab(bundle, logo_colours, pins=()):
+    """Render the Results tables tab: file toggle, filters, table and the motif panels.
+
+    ``pins`` are the items locked on the circos plot; when there are any, the table can
+    be limited to their rows.
+    """
     sources = {}
     if "results.csv" not in bundle.missing:
         sources[COMPACT_CHOICE] = (bundle.results, bundle.result_columns, PFM_COLUMN,
@@ -254,6 +275,12 @@ def _results_tab(bundle, logo_colours):
         motif_only = st.checkbox("Only rows with a motif", value=True)
     indices = filter_rows(rows, genes=chosen, column=None if column == "Any column" else column,
                           text=text, motif_only=motif_only, motif_column=motif_column)
+    if pins:
+        label = md_text("; ".join(describe_pin(p) for p in pins))
+        if st.checkbox(f"Only rows in the circos selection ({label})", value=True,
+                       key="results_circos_" + digest):
+            chosen_rows = set(selection_indices(rows, pins, motif_classes(bundle.full_rows)))
+            indices = [i for i in indices if i in chosen_rows]
     if full:
         ranges, extents, evalue_max, evalue_extent = _range_filters(rows)
         indices = filter_numeric(rows, indices, ranges, extents, max_column=EVALUE_COLUMN,
@@ -266,14 +293,24 @@ def _results_tab(bundle, logo_colours):
         st.download_button("Download filtered table (CSV)",
                            rows_to_csv(rows, indices, columns),
                            file_name=f"{stem}_filtered.csv", mime="text/csv")
+    _table_with_panels(rows, columns, indices, (str(bundle.path), choice),
+                       INDICES_STATE_KEY, logo_colours)
+
+
+def _table_with_panels(rows, columns, indices, key_parts, state_key, logo_colours):
+    """Show the rows as a selectable table beside the motif and matrix panels.
+
+    ``key_parts`` identify the table's source; with the indices they make the table
+    key, so a new source or filter result starts with nothing selected.
+    ``state_key`` remembers the last table key so its stale selection is dropped.
+    """
     left, right = st.columns(2)
-    # A new file or filter result gets a new key, so no old positional selection carries over.
-    key = table_key((str(bundle.path), choice, *indices))
-    previous = st.session_state.get(INDICES_STATE_KEY)
+    key = table_key((*key_parts, *indices))
+    previous = st.session_state.get(state_key)
     if previous is not None and previous != key:
         # Also covers reruns interrupted before the old widget was cleaned up.
         st.session_state.pop(previous, None)
-    st.session_state[INDICES_STATE_KEY] = key
+    st.session_state[state_key] = key
     with left:
         event = st.dataframe(
             _to_frame(rows, indices, columns), on_select="rerun",
@@ -321,15 +358,74 @@ def _inspector(bundle, spokes, logo_colours, digest):
         st.error(md_text(error))
         pfm = None
     if pfm is not None:
-        st.markdown('<div class="lv-logo-card">'
-                    + logo_svg(pfm, max_height=LOGO_MAX_HEIGHT, colors=logo_colours)
-                    + "</div>", unsafe_allow_html=True)
+        st.markdown(_logo_card(pfm, logo_colours), unsafe_allow_html=True)
         st.caption(f"Top motif: {md_text(ranked[0].label)}")
     st.markdown(top_motifs_html(spoke), unsafe_allow_html=True)
 
 
-def _overview_tab(bundle, logo_colours):
-    """Render the Overview tab: the spoke wheel, the flow chart and the gene ledger."""
+@st.cache_data(show_spinner="Building the circos plot…")
+def _cached_circos(path, signature):
+    """Build the circos data for a run, cached until its files change."""
+    data = circos_data(_cached_bundle(path, signature))
+    return None if data is None else data_json(data)
+
+
+def _circos_selection(bundle, pins, logo_colours, digest):
+    """Show the result rows behind the items locked on the circos plot."""
+    st.markdown('<div class="lv-fig-title">Result rows for the circos selection</div>',
+                unsafe_allow_html=True)
+    if not pins:
+        st.caption(CIRCOS_HINT)
+        return
+    st.caption("Locked: " + "; ".join(md_text(describe_pin(p)) for p in pins))
+    rows, columns = bundle.full_rows, bundle.full_columns
+    matched = selection_indices(rows, pins)
+    first, second, third = st.columns([2, 3, 2], vertical_alignment="center")
+    with first:
+        motif_only = st.checkbox("Only rows with a motif", value=True,
+                                 key="circos_motif_only_" + digest)
+    if motif_only:
+        indices = [i for i in matched if (rows[i].get(MATRIX_ID_COLUMN) or "").strip()]
+    else:
+        indices = matched
+    with second:
+        st.markdown(f'<span class="lv-num">{len(indices):,} of {len(rows):,} rows</span>',
+                    unsafe_allow_html=True)
+    with third:
+        st.download_button("Download CSV", rows_to_csv(rows, indices, columns),
+                           file_name="results_full_circos_selection.csv", mime="text/csv",
+                           key="circos_download_" + digest)
+    _table_with_panels(rows, columns, indices, (str(bundle.path), "circos"),
+                       CIRCOS_INDICES_STATE_KEY, logo_colours)
+
+
+def _overview_tab(bundle, logo_colours, circos_logos=None):
+    """Render the Overview tab: the circos plot, its selected rows below, then other figures.
+
+    Returns the items locked on the circos plot (empty without one).
+    """
+    data = (_cached_circos(str(bundle.path), _signature(bundle.path))
+            if bundle.has_full else None)
+    if data is None:
+        if bundle.has_full or "results.csv" not in bundle.missing:
+            st.info("The circos plot needs results_full.csv, which this run does not have.")
+        _summary_figures(bundle, logo_colours, first_figure=1)
+        return []
+    from lverage.gui.circos_view import circos
+    digest = hashlib.sha1(str(bundle.path).encode()).hexdigest()[:10]
+    _fig_title(1, "Query genes and their predicted motifs")
+    pins = circos(data, key="circos_" + digest, logo_colours=circos_logos)
+    st.caption("Left: query genes grouped by species (inferred from the gene-name prefix). "
+               "Right: predicted JASPAR motifs grouped by motif class. Each ribbon links a "
+               "gene to a motif through its best-supporting BLAST hit.")
+    _circos_selection(bundle, pins, logo_colours, digest)
+    with st.expander("More summary figures", expanded=False):
+        _summary_figures(bundle, logo_colours, first_figure=2)
+    return pins
+
+
+def _summary_figures(bundle, logo_colours, first_figure):
+    """Render the spoke wheel, the flow chart and the gene ledger."""
     if "results.csv" in bundle.missing:
         st.info("No results to show.")
         return
@@ -340,7 +436,7 @@ def _overview_tab(bundle, logo_colours):
     ledger = gene_ledger(bundle)
     left, right = st.columns([1, 1], vertical_alignment="center")
     with left:
-        _fig_title(1, "Motifs per gene")
+        _fig_title(first_figure, "Motifs per gene")
         st.markdown(wheel_svg(spokes, palette, total=total_motif_rows(bundle)),
                     unsafe_allow_html=True)
         caption = ("One spoke per gene, grouped by DBD family. Distance from the centre is "
@@ -354,14 +450,14 @@ def _overview_tab(bundle, logo_colours):
         st.caption(caption)
         _inspector(bundle, spokes, logo_colours, digest)
     with right:
-        _fig_title(2, "From query to DBD family to motif")
+        _fig_title(first_figure + 1, "From query to DBD family to motif")
         st.markdown(flow_svg(flow, palette), unsafe_allow_html=True)
         if flow.fallback:
             st.caption("Band width = result rows (BLAST hit IDs unavailable for this run).")
         else:
             st.caption("Band width = distinct BLAST hits; a hit can feed more than one band.")
         st.divider()
-        _fig_title(3, "BLAST hits reaching each stage, per gene")
+        _fig_title(first_figure + 2, "BLAST hits reaching each stage, per gene")
         st.markdown(ledger_html(ledger, palette), unsafe_allow_html=True)
         st.caption("Counts are distinct BLAST hits per gene; the bars are scaled to the "
                    "gene's hit count.")
@@ -406,13 +502,12 @@ def _info_tab(bundle):
         st.json(md)
 
 
-def _sidebar_logo():
-    """Show the Lverage logo at the top of the sidebar, if it is available."""
+def _brand_logo():
+    """Show the Lverage logo in the top bar, if it is available."""
     data = load_logo_bytes()
     if data is not None:
-        with st.sidebar:
-            with st.container(key="lv-sidebar-logo"):
-                st.image(data, width="stretch")
+        with st.container(key="lv-sidebar-logo"):
+            st.image(data, width="stretch")
 
 
 def _start_path():
@@ -423,15 +518,15 @@ def _start_path():
     return path
 
 
-def _rename_section(run_dir):
-    """Offer renaming in the sidebar; return the new path after a rename, else None."""
-    with st.sidebar:
+def _rename_section(run_dir, holder):
+    """Offer renaming in ``holder``; return the new path after a rename, else None."""
+    with holder:
         reason = rename_block_reason(run_dir)
         if reason is not None:
             st.caption(md_text(reason))
             return None
         digest = hashlib.sha1(str(run_dir).encode()).hexdigest()[:10]
-        with st.expander("Rename run"):
+        with st.popover("Rename run", width="stretch"):
             new_name = st.text_input("New name", value=read_run_name(run_dir),
                                      key="rename_input_" + digest)
             if not st.button("Rename", key="rename_button_" + digest):
@@ -455,7 +550,11 @@ def _run_labels(runs):
 
 
 def _page():
-    """Render everything between the logo and the footer."""
+    """Render everything above the footer: the top bar, then the tabs."""
+    brand, heading, run_col, colour_col, rename_col = st.columns(
+        TOP_BAR_COLUMNS, vertical_alignment="center")
+    with brand:
+        _brand_logo()
     start = _start_path()
     if not start:
         st.info("Enter the path of an Lverage output folder.")
@@ -477,12 +576,12 @@ def _page():
         pending = st.session_state.pop(PENDING_RUN_STATE_KEY, None)
         if pending in folders:
             st.session_state[picker_key] = pending
-        with st.sidebar:
+        with run_col:
             chosen = st.selectbox("Run", folders, index=0, key=picker_key,
                                   format_func=lambda folder: labels.get(folder, folder))
         path = str(parent / chosen)
     if Path(path).is_dir():
-        new_path = _rename_section(path)
+        new_path = _rename_section(path, rename_col)
         if new_path is not None:
             if parent is not None:
                 st.session_state[PENDING_RUN_STATE_KEY] = new_path.name
@@ -496,16 +595,17 @@ def _page():
                 " If this run was renamed, open its new folder or the parent folder.")
         st.error(md_text(str(error) + hint))
         return
-    st.title(md_text(read_run_name(Path(path).resolve())))
     md = bundle.metadata
     def meta(*keys):
         return md_text(_get(md, *keys))
 
-    st.caption(
-        f"Completion: {meta('completion')} \\| "
-        f"Genes: {meta('summary', 'genes_completed')}/{meta('summary', 'genes_total')} "
-        f"completed, {meta('summary', 'genes_failed')} failed \\| "
-        f"BLAST databases: {meta('references', 'blast_databases', 'mode')}")
+    with heading:
+        st.title(md_text(read_run_name(Path(path).resolve())))
+        st.caption(
+            f"Completion: {meta('completion')} \\| "
+            f"Genes: {meta('summary', 'genes_completed')}/{meta('summary', 'genes_total')} "
+            f"completed, {meta('summary', 'genes_failed')} failed \\| "
+            f"BLAST databases: {meta('references', 'blast_databases', 'mode')}")
     for name in bundle.missing:
         st.warning(f"Expected file not found: {md_text(name)}")
     for warning in bundle.warnings:
@@ -513,19 +613,21 @@ def _page():
     if "results.csv" in bundle.missing:
         st.warning("results.csv is missing: the run may still be in progress or may have "
                    f"been stopped (completion: {meta('completion')}).")
-    with st.sidebar:
+    with colour_col:
         schemes = list(LOGO_SCHEMES)
         remembered = st.session_state.get(LOGO_SCHEME_STATE_KEY, DEFAULT_LOGO_SCHEME)
         scheme = st.selectbox("Logo colours", schemes,
                               index=schemes.index(remembered) if remembered in schemes else 0)
         st.session_state[LOGO_SCHEME_STATE_KEY] = scheme
-    logo_colours = LOGO_SCHEMES[scheme]
+    logo_colours = logo_colours_for(scheme, _theme_type())
+    circos_logos = {"light": logo_colours_for(scheme, "light"),
+                    "dark": logo_colours_for(scheme, "dark")}
     tab_overview, tab_results, tab_errors, tab_info = st.tabs(
         ["Overview", "Results tables", "Errors", "Run info"])
     with tab_overview:
-        _overview_tab(bundle, logo_colours)
+        pins = _overview_tab(bundle, logo_colours, circos_logos)
     with tab_results:
-        _results_tab(bundle, logo_colours)
+        _results_tab(bundle, logo_colours, pins)
     with tab_errors:
         if "errors.csv" in bundle.missing:
             st.info("No errors file to show.")
@@ -537,9 +639,9 @@ def _page():
 
 def main():
     """Render the viewer."""
-    st.set_page_config(layout="wide", page_title="Lverage results")
+    st.set_page_config(layout="wide", page_title="Lverage results",
+                       initial_sidebar_state="collapsed")
     st.markdown(style_block(), unsafe_allow_html=True)
-    _sidebar_logo()
     _page()
     st.markdown(footer_html(), unsafe_allow_html=True)
 

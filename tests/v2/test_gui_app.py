@@ -80,7 +80,7 @@ class AppTests(unittest.TestCase):
         cols = [c for c in at.tabs[1].columns]
         self.assertEqual(cols[-2].proto.weight, cols[-1].proto.weight)
         self.assertEqual(self.panel_heights(at), [400, 400])
-        self.assertFalse([m for m in at.sidebar.markdown if "rows" in m.value])
+        self.assertEqual(list(at.sidebar.selectbox), [])  # the controls are in the top bar
 
     def select(self, at, position, rows=()):
         at.session_state[table_state(at).key] = {
@@ -328,7 +328,7 @@ class AppTests(unittest.TestCase):
     def test_run_picker_for_parent_folder(self):
         at = self.run_app(self.make_parent())
         self.assertEqual(len(at.exception), 0)
-        box = [b for b in at.sidebar.selectbox if b.label == "Run"][0]
+        box = [b for b in at.selectbox if b.label == "Run"][0]
         self.assertEqual(list(box.options),
                          ["lverage.20261130_1043", "lverage.20261129_0900"])
         self.assertEqual(box.value, "lverage.20261130_1043")
@@ -342,7 +342,7 @@ class AppTests(unittest.TestCase):
 
     def test_single_run_has_no_run_picker(self):
         at = self.run_app()
-        self.assertEqual([b for b in at.sidebar.selectbox if b.label == "Run"], [])
+        self.assertEqual([b for b in at.selectbox if b.label == "Run"], [])
 
     def test_switching_folder_clears_selection(self):
         from streamlit.testing.v1 import AppTest
@@ -359,10 +359,12 @@ class AppTests(unittest.TestCase):
         self.addCleanup(argv_patcher.stop)
         at = AppTest.from_file(str(APP), default_timeout=30)
         at.run()
-        at.text_input[0].set_value(str(first)).run()
+        [t for t in at.text_input if t.label == "Output folder path"][0].set_value(
+            str(first)).run()
         self.select(at, 0)
         self.assertTrue(any("GENE1" in h for h in headings(at)))
-        at.text_input[0].set_value(str(second)).run()
+        [t for t in at.text_input if t.label == "Output folder path"][0].set_value(
+            str(second)).run()
         self.assertEqual(len(at.exception), 0)
         self.assertEqual(headings(at), [])
         self.assertTrue(any("Select a row" in i.value for i in at.info))
@@ -373,10 +375,10 @@ class AppTests(unittest.TestCase):
         (run / "metadata.json").write_text(json.dumps(meta))
 
     def rename_box(self, at):
-        return [t for t in at.sidebar.text_input if t.label == "New name"][0]
+        return [t for t in at.text_input if t.label == "New name"][0]
 
     def rename_button(self, at):
-        return [b for b in at.sidebar.button if b.label == "Rename"]
+        return [b for b in at.button if b.label == "Rename"]
 
     def test_rename_in_parent_mode(self):
         parent = self.make_parent()
@@ -387,7 +389,7 @@ class AppTests(unittest.TestCase):
         self.assertEqual(len(at.exception), 0)
         self.assertTrue((parent / "Hox-final").is_dir())
         self.assertFalse((parent / "lverage.20261130_1043").exists())
-        box = [b for b in at.sidebar.selectbox if b.label == "Run"][0]
+        box = [b for b in at.selectbox if b.label == "Run"][0]
         self.assertIn("Hox-final", list(box.options))
         self.assertEqual(box.value, "Hox-final")
         self.assertIn("Hox\\-final", at.title[0].value)
@@ -435,8 +437,8 @@ class AppTests(unittest.TestCase):
         at = self.run_app(run)
         self.assertEqual(len(at.exception), 0)
         self.assertEqual(self.rename_button(at), [])
-        self.assertEqual([e.label for e in at.sidebar.expander], [])
-        captions = [c.value for c in at.sidebar.caption]
+        self.assertNotIn("Rename run", [e.label for e in at.expander])
+        captions = [c.value for c in at.caption]
         self.assertTrue(any("Submitted by someone\\-else\\-entirely; only they can rename "
                             "this run" in c for c in captions))
 
@@ -450,9 +452,9 @@ class AppTests(unittest.TestCase):
         at = self.run_app(run)
         self.assertEqual(len(at.exception), 0)
         self.assertEqual(self.rename_button(at), [])
-        self.assertEqual([e.label for e in at.sidebar.expander], [])
+        self.assertNotIn("Rename run", [e.label for e in at.expander])
         self.assertTrue(any("still in progress; rename it after it finishes" in c.value
-                            for c in at.sidebar.caption))
+                            for c in at.caption))
 
     def test_missing_single_run_error_mentions_rename(self):
         at = self.run_app(Path(self.tempdir()) / "nope")
@@ -494,7 +496,7 @@ class AppTests(unittest.TestCase):
     def test_logo_colour_choice(self):
         from lverage.gui.theme import CLASSIC, COLOURBLIND_SAFE
         at = self.run_app()
-        box = [b for b in at.sidebar.selectbox if b.label == "Logo colours"][0]
+        box = [b for b in at.selectbox if b.label == "Logo colours"][0]
         self.assertEqual(list(box.options), ["Colour-blind safe", "Classic"])
         self.assertEqual(box.value, "Colour-blind safe")
         self.select(at, 0)
@@ -502,7 +504,7 @@ class AppTests(unittest.TestCase):
             svg = self.logo_card(at, index)
             self.assertIn(COLOURBLIND_SAFE["A"], svg)
             self.assertNotIn(CLASSIC["A"], svg)
-        [b for b in at.sidebar.selectbox if b.label == "Logo colours"][0].set_value("Classic").run()
+        [b for b in at.selectbox if b.label == "Logo colours"][0].set_value("Classic").run()
         for index in (0, 1):
             svg = self.logo_card(at, index)
             self.assertIn(CLASSIC["A"], svg)
@@ -524,6 +526,58 @@ class AppTests(unittest.TestCase):
         captions = " ".join(c.value for c in at.tabs[0].caption)
         self.assertIn("Band width = distinct BLAST hits; a hit can feed more than one band.",
                       captions)
+
+    def run_with_pins(self, pins, path=FIXTURE):
+        import lverage.gui.circos_view as circos_view
+        patcher = patch.object(circos_view, "circos", lambda data, key, logo_colours=None: list(pins))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return self.run_app(path)
+
+    def test_overview_starts_with_circos_and_hint(self):
+        at = self.run_with_pins([])
+        self.assertEqual(len(at.exception), 0)
+        markdown = [m.value for m in at.tabs[0].markdown]
+        self.assertIn("Query genes and their predicted motifs", markdown[0])
+        captions = " ".join(c.value for c in at.tabs[0].caption)
+        self.assertIn("Click a gene, motif, group or ribbon", captions)
+        self.assertEqual(at.tabs[0].expander[0].label, "More summary figures")
+
+    def test_circos_selection_filters_rows_and_shows_motif(self):
+        at = self.run_with_pins(["q:GENE1"])
+        self.assertEqual(len(at.exception), 0)
+        self.assertTrue(any("3 of 9 rows" in m.value for m in at.tabs[0].markdown))
+        self.assertIn("Locked: gene GENE1", " ".join(c.value for c in at.tabs[0].caption))
+        at.tabs[0].checkbox[0].set_value(False).run()
+        self.assertTrue(any("5 of 9 rows" in m.value for m in at.tabs[0].markdown))
+        table = at.tabs[0].get("dataframe")[0]
+        at.session_state[table.key] = {"selection": {"rows": [], "columns": [],
+                                                     "cells": [[1, "Gene"]]}}
+        at.run()
+        self.assertTrue(any(m.value.startswith("#### MA0002\\.2 (GENE1)")
+                            for m in at.tabs[0].markdown))
+
+    def test_circos_ribbon_selection(self):
+        at = self.run_with_pins(["q:GENE2|R:Homeodomain"])
+        self.assertTrue(any("2 of 9 rows" in m.value for m in at.tabs[0].markdown))
+
+    def test_results_tab_follows_circos_selection(self):
+        at = self.run_with_pins(["q:GENE2"])
+        self.assertEqual(len(at.exception), 0)
+        box = [c for c in at.tabs[1].checkbox if c.label.startswith("Only rows in the circos")][0]
+        self.assertTrue(box.value)
+        self.assertTrue(any("2 of 5 rows" in m.value for m in at.tabs[1].markdown))
+        box.set_value(False).run()
+        self.assertTrue(any("5 of 5 rows" in m.value for m in at.tabs[1].markdown))
+
+    def test_results_tab_class_pin_matches_compact_rows(self):
+        at = self.run_with_pins(["R:Homeodomain"])
+        self.assertTrue(any("2 of 5 rows" in m.value for m in at.tabs[1].markdown))
+
+    def test_results_tab_has_no_circos_filter_without_pins(self):
+        at = self.run_with_pins([])
+        self.assertFalse([c for c in at.tabs[1].checkbox
+                          if c.label.startswith("Only rows in the circos")])
 
     def test_overview_without_full_file_uses_row_fallback(self):
         bundle = make_bundle(self.tempdir())

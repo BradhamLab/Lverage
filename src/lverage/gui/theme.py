@@ -36,6 +36,33 @@ COLOURBLIND_SAFE = {"A": "#009E73", "C": "#0072B2", "G": "#E69F00", "T": "#D55E0
 CLASSIC = dict(COLOURS)
 LOGO_SCHEMES = {"Colour-blind safe": COLOURBLIND_SAFE, "Classic": CLASSIC}
 DEFAULT_LOGO_SCHEME = "Colour-blind safe"
+# Brighter letters for logos on a dark background, as on the circos plot. Schemes not
+# listed here use the same colours in both themes.
+DARK_LOGO_SCHEMES = {"Colour-blind safe": {"A": "#00C795", "C": "#5FB4F0", "G": "#F0A800",
+                                           "T": "#F07C3C"}}
+# Logo card colours (background, border, text), matching the circos plot's logo boxes.
+LOGO_CARD = {"light": ("#FFFFFF", "#E6E6E6", "#555555"),
+             "dark": ("#0C0C0C", "#4D4D4D", "#D0D0D0")}
+
+
+def logo_colours_for(scheme, theme_type):
+    """Return the letter colours for a logo scheme in the light or dark theme.
+
+    Parameters
+    ----------
+    scheme : str
+        A key of ``LOGO_SCHEMES``.
+    theme_type : str
+        ``"light"`` or ``"dark"``.
+
+    Returns
+    -------
+    dict of str to str
+        Colour for each of A, C, G and T.
+    """
+    if theme_type == "dark" and scheme in DARK_LOGO_SCHEMES:
+        return DARK_LOGO_SCHEMES[scheme]
+    return LOGO_SCHEMES[scheme]
 
 # Chart colours, derived from PALETTE plus neutrals tinted toward it. The dark variants
 # are lightened so that every species colour reaches 3:1 against the dark background.
@@ -152,11 +179,15 @@ def load_logo_bytes():
 
 
 STYLE_CSS = """
+[data-testid="stMainBlockContainer"] { padding: 3rem 1.25rem 1rem; max-width: none; }
+[data-testid="stMainBlockContainer"] h1 { padding: 0 0 0.25rem; font-size: 1.75rem; }
 .lv-footer { margin-top: 2rem; padding-top: 0.75rem; font-size: 0.8rem; line-height: 1.5;
   border-top: 1px solid color-mix(in srgb, currentColor 25%, transparent); }
 .lv-footer p { margin: 0 0 0.25rem 0; opacity: 0.8; }
 .lv-logo-card { background: #FFFFFF; color: #333333; border-radius: 10px; padding: 8px 10px;
   border: 1px solid #D5DDDC; forced-color-adjust: none; }
+.lv-logo-card.lv-logo-circos { border-radius: 8px; padding: 12px 14px; max-width: 560px; }
+.lv-logo-circos .lv-logo-cap { font-size: 12px; margin-top: 6px; }
 .st-key-lv-sidebar-logo img { background: #FFFFFF; border-radius: 10px; padding: 8px 10px;
   box-sizing: border-box; forced-color-adjust: none; }
 @media (prefers-contrast: more) {

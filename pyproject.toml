@@ -33,4 +33,4 @@ where = ["src"]
 include = ["lverage*"]
 
 [tool.setuptools.package-data]
-lverage = ["jaspar_inference_license.txt", "gui/assets/*.jpg"]
+lverage = ["jaspar_inference_license.txt", "gui/assets/*.jpg", "gui/circos_component/*"]

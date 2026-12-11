@@ -83,3 +83,53 @@ def logo_svg(pfm, *, column_width=40, height=200, max_height=None, colors=None):
                    f'font-family="sans-serif">{i + 1}</text>')
     out.append("</svg>")
     return "".join(out)
+
+
+# Letter widths relative to the font size, used to fit each letter to its column; these
+# match the circos plot's logos (circos_component/circos.js, logoSVG).
+_GLYPH_WIDTH = {"A": 0.72, "C": 0.72, "G": 0.78, "T": 0.61}
+_CIRCOS_MIN_BITS = 0.03
+_CIRCOS_CAP = 71.6
+
+
+def circos_logo_svg(pfm, *, colors=None, height=110):
+    """Render a sequence logo drawn exactly like the circos plot's logos.
+
+    Letters are stacked by information content (bits) on a 0 to 2 bit scale with no
+    axes, and the logo stretches to fill its container's width.
+
+    Parameters
+    ----------
+    pfm : Pfm
+        Matrix whose columns all have a positive total.
+    colors : mapping of str to str, optional
+        Fill colour for each of A, C, G and T; defaults to ``COLOURS``.
+    height : int, optional
+        Height in pixels.
+
+    Returns
+    -------
+    str
+        The ``<svg>`` markup.
+    """
+    palette = COLOURS if colors is None else colors
+    probs = probabilities(pfm)
+    ic = information_content(pfm)
+    out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {pfm.width} 2" '
+           f'preserveAspectRatio="none" width="100%" height="{height}" '
+           'style="display:block" role="img" aria-label="Sequence logo">']
+    for i in range(pfm.width):
+        y = 2.0
+        stack = sorted(((probs[b][i] * ic[i], b) for b in BASES))
+        for bits, base in stack:
+            if bits < _CIRCOS_MIN_BITS:
+                continue
+            y -= bits
+            fill = palette.get(base, COLOURS[base])
+            out.append(
+                f'<text transform="translate({i + 0.04},{y + bits:.3f}) '
+                f'scale({0.92 / (_GLYPH_WIDTH[base] * 100):.5f},{bits / _CIRCOS_CAP:.5f})" '
+                'font-size="100" font-weight="700" font-family="Arial,Helvetica,sans-serif" '
+                f'fill="{fill}" data-base="{base}" data-bits="{bits:.3f}">{base}</text>')
+    out.append("</svg>")
+    return "".join(out)
