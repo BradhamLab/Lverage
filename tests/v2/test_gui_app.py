@@ -557,6 +557,20 @@ class AppTests(unittest.TestCase):
         self.assertTrue(any(m.value.startswith("#### MA0002\\.2 (GENE1)")
                             for m in at.tabs[0].markdown))
 
+    def test_rows_selected_in_both_tables_do_not_clash(self):
+        at = self.run_with_pins(["q:GENE1"])
+        for tab in (0, 1):
+            table = at.tabs[tab].get("dataframe")[0]
+            at.session_state[table.key] = {"selection": {"rows": [], "columns": [],
+                                                         "cells": [[0, "Gene"]]}}
+            at.run()
+        self.assertEqual(len(at.exception), 0)
+        for tab in (0, 1):
+            self.assertTrue([b for b in at.tabs[tab].selectbox if b.label == "Format"])
+            labels = [b.proto.label for b in at.tabs[tab].get("download_button")]
+            self.assertIn("Save motif", labels)
+            self.assertIn("Save matrix (CSV)", labels)
+
     def test_circos_ribbon_selection(self):
         at = self.run_with_pins(["q:GENE2|R:Homeodomain"])
         self.assertTrue(any("2 of 9 rows" in m.value for m in at.tabs[0].markdown))

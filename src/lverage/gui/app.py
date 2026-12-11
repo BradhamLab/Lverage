@@ -143,7 +143,7 @@ def _logo_card(pfm, colours, label=""):
             + caption + "</div>")
 
 
-def _motif_panel(rows, index, logo_colours=None):
+def _motif_panel(rows, index, logo_colours=None, key_prefix="results"):
     """Top panel: motif name, logo and the motif download. Returns the parsed PFM or None."""
     if index is None:
         st.info("Select a row to see its motif.")
@@ -172,7 +172,8 @@ def _motif_panel(rows, index, logo_colours=None):
     pick, save = st.columns([1, 1], vertical_alignment="bottom")
     with pick:
         choice = st.selectbox("Format", list(FORMATS),
-                              index=format_index(st.session_state.get(FORMAT_STATE_KEY)))
+                              index=format_index(st.session_state.get(FORMAT_STATE_KEY)),
+                              key=f"{key_prefix}_motif_format")
     st.session_state[FORMAT_STATE_KEY] = choice
     writer, extension = FORMATS[choice]
     try:
@@ -183,11 +184,11 @@ def _motif_panel(rows, index, logo_colours=None):
     with save:
         st.download_button("Save motif", text,
                            file_name=download_basename(index, row) + extension,
-                           mime="text/plain")
+                           mime="text/plain", key=f"{key_prefix}_save_motif")
     return pfm
 
 
-def _matrix_panel(rows, index, pfm):
+def _matrix_panel(rows, index, pfm, key_prefix="results"):
     """Bottom panel: the counts matrix and its CSV download."""
     if index is None:
         _placeholder("The motif matrix appears here once a row is selected.")
@@ -206,7 +207,8 @@ def _matrix_panel(rows, index, pfm):
         st.error(md_text(error))
         return
     st.download_button("Save matrix (CSV)", text,
-                       file_name=download_basename(index, row) + ".csv", mime="text/csv")
+                       file_name=download_basename(index, row) + ".csv", mime="text/csv",
+                       key=f"{key_prefix}_save_matrix")
 
 
 def _range_filters(rows):
@@ -319,9 +321,10 @@ def _table_with_panels(rows, columns, indices, key_parts, state_key, logo_colour
     selected = selected_row_index((), indices, event.selection.cells)
     with right:
         with st.container(height=PANEL_HEIGHT, border=True):
-            pfm = _motif_panel(rows, selected, logo_colours)
+            # Both tables can show these panels at once, so their widgets need own keys.
+            pfm = _motif_panel(rows, selected, logo_colours, key_prefix=state_key)
         with st.container(height=PANEL_HEIGHT, border=True):
-            _matrix_panel(rows, selected, pfm)
+            _matrix_panel(rows, selected, pfm, key_prefix=state_key)
 
 
 def _theme_type():
