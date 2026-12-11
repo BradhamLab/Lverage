@@ -207,8 +207,48 @@ colours. The report is a snapshot: re-run `lverage-report` after the folder's re
 ## Viewing results (GUI)
 
 An optional viewer lets you browse a finished output folder without touching
-the CSVs. Install it with `pip install -e '.[gui]'` (Streamlit 1.51 or newer and
-XlsxWriter), then run `lverage-gui <output-dir>` (or `python -m lverage.gui <output-dir>`).
+the CSVs. It runs in your web browser, served by Streamlit from your own machine.
+
+### Starting the viewer
+
+1. Install it once, from the repository root, into the Python environment you use
+   for Lverage (this adds Streamlit 1.51 or newer and XlsxWriter):
+
+   ```bash
+   pip install -e '.[gui]'
+   ```
+
+2. Activate that environment in each new terminal. For a virtual environment:
+
+   ```bash
+   source /path/to/your-venv/bin/activate
+   ```
+
+   (or `conda activate <env>` for Conda). If you get `lverage-gui: command not
+   found`, the environment is not active: activate it, or call the command by its
+   full path, for example `/path/to/your-venv/bin/lverage-gui`.
+
+3. Start the viewer on a run folder, or on a parent folder that holds several runs
+   (it then shows a "Run" picker):
+
+   ```bash
+   lverage-gui path/to/runs            # every run in the folder
+   lverage-gui path/to/runs/MyRun      # one run
+   ```
+
+   `python -m lverage.gui <folder>` does the same.
+
+4. Streamlit prints a link, usually <http://localhost:8501>, and opens it in your
+   browser. If 8501 is taken it uses the next free port; the printed link is
+   always the right one. Pass `--port 8600` (for example) to choose the port.
+
+5. Press **Ctrl+C** in the terminal to stop the viewer.
+
+To share results with someone who does not have Lverage installed, send the run's
+`lverage_report.html` instead (see [HTML report](#html-report)).
+
+### Using the viewer
+
 It only reads the folder, with one exception: renaming a run (below) changes the
 folder name and `metadata.json` (and rewrites an existing `lverage_report.html`).
 It listens on localhost only; pass `--host HOST` to change the address (for
