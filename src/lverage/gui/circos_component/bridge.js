@@ -10,17 +10,9 @@
     send("streamlit:setComponentValue", {value: value, dataType: "json"});
   };
 
-  // The plot follows the viewer's theme until its own light/dark button is used;
-  // that choice is remembered in this browser.
-  try {
-    var saved = localStorage.getItem("lverage-circos-theme");
-    if (saved === "light" || saved === "dark") {
-      window.lvManualTheme = saved;
-      document.documentElement.dataset.manual = "1";
-    }
-  } catch (e) {}
+  // The plot follows the viewer's theme; its own light/dark button asks Streamlit to
+  // switch the whole viewer (circos.js), and the new theme then arrives here.
   function themeOf(theme) {
-    if (window.lvManualTheme) return window.lvManualTheme;
     return theme && theme.base === "dark" ? "dark" : "light";
   }
 

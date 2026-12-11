@@ -529,10 +529,34 @@ class AppTests(unittest.TestCase):
 
     def run_with_pins(self, pins, path=FIXTURE):
         import lverage.gui.circos_view as circos_view
-        patcher = patch.object(circos_view, "circos", lambda data, key, logo_colours=None: list(pins))
+        patcher = patch.object(circos_view, "circos", lambda data, key, logo_colours=None, on_theme=None: list(pins))
         patcher.start()
         self.addCleanup(patcher.stop)
         return self.run_app(path)
+
+    def test_circos_theme_button_switches_whole_viewer(self):
+        import lverage.gui.circos_view as circos_view
+        from streamlit import config
+        calls = []
+
+        def fake_circos(data, key, logo_colours=None, on_theme=None):
+            on_theme("light", "1:1")
+            return []
+
+        patchers = [patch.object(circos_view, "circos", fake_circos),
+                    patch.object(config, "set_option", lambda n, v: calls.append((n, v)))]
+        for patcher in patchers:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        at = self.run_app(FIXTURE)
+        self.assertEqual(len(at.exception), 0)
+        options = dict(calls)
+        self.assertEqual(options["theme.base"], "light")
+        self.assertEqual(options["theme.dark.backgroundColor"], "#FFFFFF")
+        self.assertEqual(at.session_state["lv_theme"], "light")
+        count = len(calls)
+        at.run()                                     # the same click is applied once only
+        self.assertEqual(len(calls), count)
 
     def test_overview_starts_with_circos_and_hint(self):
         at = self.run_with_pins([])

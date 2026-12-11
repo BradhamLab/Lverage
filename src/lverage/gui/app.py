@@ -24,6 +24,7 @@ from lverage.gui.overview_svg import (
     esc, flow_svg, inspector_html, ledger_html, top_motifs_html, wheel_svg)
 from lverage.gui.theme import (
     DEFAULT_LOGO_SCHEME, LOGO_CARD, LOGO_SCHEMES, chart_palette, logo_colours_for, footer_html, load_logo_bytes,
+    theme_options,
     style_block)
 from lverage.run_naming import read_run_name, rename_block_reason, rename_run
 
@@ -327,8 +328,33 @@ def _table_with_panels(rows, columns, indices, key_parts, state_key, logo_colour
             _matrix_panel(rows, selected, pfm, key_prefix=state_key)
 
 
+THEME_STATE_KEY = "lv_theme"
+THEME_REQUEST_STATE_KEY = "lv_theme_request"
+
+
+def _set_theme(theme, request):
+    """Switch the whole viewer to ``theme`` when the circos button asks (once per click)."""
+    if st.session_state.get(THEME_REQUEST_STATE_KEY) == request:
+        return
+    st.session_state[THEME_REQUEST_STATE_KEY] = request
+    if st.session_state.get(THEME_STATE_KEY) == theme and _theme_type() == theme:
+        return
+    st.session_state[THEME_STATE_KEY] = theme
+    from streamlit import config
+    for name, value in theme_options(theme).items():
+        config.set_option(name, value)
+    st.rerun()
+
+
 def _theme_type():
-    """Return ``"light"`` or ``"dark"`` for the active theme (light if unknown)."""
+    """Return ``"light"`` or ``"dark"`` for the active theme (light if unknown).
+
+    A choice made with the circos light/dark button wins: Streamlit reports the new
+    theme only from the run after it is applied.
+    """
+    chosen = st.session_state.get(THEME_STATE_KEY)
+    if chosen in ("light", "dark"):
+        return chosen
     try:
         value = st.context.theme.type
     except Exception:  # Older Streamlit, or a runtime without theme information.
@@ -417,7 +443,7 @@ def _overview_tab(bundle, logo_colours, circos_logos=None):
     from lverage.gui.circos_view import circos
     digest = hashlib.sha1(str(bundle.path).encode()).hexdigest()[:10]
     _fig_title(1, "Query genes and their predicted motifs")
-    pins = circos(data, key="circos_" + digest, logo_colours=circos_logos)
+    pins = circos(data, key="circos_" + digest, logo_colours=circos_logos, on_theme=_set_theme)
     st.caption("Left: query genes grouped by species (inferred from the gene-name prefix). "
                "Right: predicted JASPAR motifs grouped by motif class. Each ribbon links a "
                "gene to a motif through its best-supporting BLAST hit.")

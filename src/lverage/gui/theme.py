@@ -164,6 +164,28 @@ def theme_flags():
     return flags
 
 
+def theme_options(theme_type):
+    """Return the Streamlit config options that show the whole viewer in one theme.
+
+    Parameters
+    ----------
+    theme_type : str
+        ``"light"`` or ``"dark"``.
+
+    Returns
+    -------
+    dict
+        Option name to value: ``theme.base`` and both the ``theme.light.*`` and
+        ``theme.dark.*`` colours, so the choice wins over the system preference.
+    """
+    values = DARK_THEME if theme_type == "dark" else LIGHT_THEME
+    options = {"theme.base": "dark" if theme_type == "dark" else "light"}
+    for mode in ("light", "dark"):
+        for name, value in values.items():
+            options[f"theme.{mode}.{name}"] = value
+    return options
+
+
 def load_logo_bytes():
     """Return the Lverage logo image bytes, or ``None`` if it is not available.
 

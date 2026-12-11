@@ -183,3 +183,17 @@ class CircosLogoTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ThemeOptionsTests(unittest.TestCase):
+    def test_options_force_one_theme_in_both_sections(self):
+        from lverage.gui.theme import DARK_THEME, LIGHT_THEME, theme_options
+        dark = theme_options("dark")
+        self.assertEqual(dark["theme.base"], "dark")
+        for mode in ("light", "dark"):
+            for name, value in DARK_THEME.items():
+                self.assertEqual(dark[f"theme.{mode}.{name}"], value)
+        light = theme_options("light")
+        self.assertEqual(light["theme.base"], "light")
+        self.assertEqual(light["theme.dark.textColor"], LIGHT_THEME["textColor"])
+

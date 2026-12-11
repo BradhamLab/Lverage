@@ -530,14 +530,19 @@ $("zIn").onclick = () => zoomCentre(1.4); $("zOut").onclick = () => zoomCentre(1
 
 // ---------------------------------------------------------------- theme
 const themeBtn = $("theme");
-function applyTheme(t, save) {
+function applyTheme(t) {
   document.documentElement.dataset.theme = t;
   if (!logoBgManual) { logoBg = t === "dark" ? "black" : "white"; $("logoBg").value = logoBg; }   // preset follows the theme
   themeBtn.textContent = t === "dark" ? "☀ Light mode" : "☾ Dark mode";
-  if (save) { window.lvManualTheme = t; document.documentElement.dataset.manual = "1"; try { localStorage.setItem("lverage-circos-theme", t); } catch (e) {} }   // a click overrides the viewer's theme
 }
-themeBtn.onclick = () => { applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark", true); updateLegend(); refresh(); };
-applyTheme(document.documentElement.dataset.theme, false);
+let themeAsk = null;                                           // the last light/dark request sent to Streamlit
+themeBtn.onclick = () => {                                     // switch here at once, and ask Streamlit to switch the whole viewer
+  const t = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  applyTheme(t); updateLegend(); refresh();
+  themeAsk = {theme: t, n: (themeAsk ? themeAsk.n : 0) + 1, at: Date.now()};
+  if (window.lvEmit) window.lvEmit({pins: [...pins], theme: themeAsk.theme, themeRequest: themeAsk.at + ":" + themeAsk.n});
+};
+applyTheme(document.documentElement.dataset.theme);
 
 // ---------------------------------------------------------------- back / forward over clicks (last 10 steps)
 const HIST_MAX = 10;
@@ -546,7 +551,7 @@ const snapState = () => ({L: [...expL], R: [...expR], pins: [...pins], vis: [...
 let lastPins = "[]";                                           // tell Streamlit which items are locked, when that changes
 function emitPins() {
   const now = JSON.stringify(pins); if (now === lastPins) return; lastPins = now;
-  if (window.lvEmit) window.lvEmit({pins: [...pins]});
+  if (window.lvEmit) window.lvEmit(themeAsk ? {pins: [...pins], theme: themeAsk.theme, themeRequest: themeAsk.at + ":" + themeAsk.n} : {pins: [...pins]});
 }
 function updHist() {
   $("hBack").disabled = hpos <= 0; $("hFwd").disabled = hpos >= hist.length - 1;
@@ -667,4 +672,4 @@ renderSpecies();
 updateLegend();
 frame(cur, shown, 1);
 renderPanel();
-window.__circos = {setLogoColours, setTheme: t => { applyTheme(t, false); updateLegend(); refresh(); }, stepHist, get hist() { return hist; }, get hpos() { return hpos; }, expL, expR, go, nodeClick, collapse, togglePin, setMetric, setMode, setSpecies, setFailed, openMotif, get vis() { return visOrgs; }, get pins() { return pins; }, get target() { return target; }};
+window.__circos = {setLogoColours, setTheme: t => { applyTheme(t); updateLegend(); refresh(); }, stepHist, get hist() { return hist; }, get hpos() { return hpos; }, expL, expR, go, nodeClick, collapse, togglePin, setMetric, setMode, setSpecies, setFailed, openMotif, get vis() { return visOrgs; }, get pins() { return pins; }, get target() { return target; }};
