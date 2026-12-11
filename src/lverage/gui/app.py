@@ -28,7 +28,7 @@ from lverage.gui.theme import (
     TYPOGRAPHY, theme_options,
     style_block)
 from lverage.cli import RESULT_HEADERS
-from lverage.run_naming import read_run_name, rename_block_reason, rename_run
+from lverage.run_naming import rename_block_reason, rename_run
 
 HIDDEN_COLUMN = PFM_COLUMN
 NUMERIC_COLUMNS = (
@@ -629,7 +629,7 @@ def _rename_section(run_dir, holder):
             return None
         digest = hashlib.sha1(str(run_dir).encode()).hexdigest()[:10]
         with st.popover("✎ Rename…", width="stretch"):
-            new_name = st.text_input("New name", value=read_run_name(run_dir),
+            new_name = st.text_input("New name", value=_run_title(run_dir),
                                      key="rename_input_" + digest)
             clicked = st.button("Rename", key="rename_button_" + digest)
         if clicked and new_name.strip() == Path(run_dir).name:
@@ -638,14 +638,14 @@ def _rename_section(run_dir, holder):
             _confirm_rename(run_dir, new_name)
 
 
-def _run_labels(runs):
-    """Map each run folder name to a unique display name."""
-    names = {r.name: read_run_name(r) for r in runs}
-    counts = {}
-    for label in names.values():
-        counts[label] = counts.get(label, 0) + 1
-    return {folder: (label if counts[label] == 1 else f"{label} ({folder})")
-            for folder, label in names.items()}
+def _run_title(run_dir):
+    """Return the name shown for a run: its folder name.
+
+    The folder is the run's name: Lverage names the folder after the run and a rename
+    changes both. ``run_name`` in ``metadata.json`` is not used, since a folder copied
+    or renamed outside the viewer keeps the old value there.
+    """
+    return Path(run_dir).resolve().name
 
 
 def _page():
@@ -680,13 +680,11 @@ def _page():
         parent = Path(path).resolve()
         picker_key = "run_choice_" + hashlib.sha1(str(parent).encode()).hexdigest()[:10]
         folders = [r.name for r in runs]
-        labels = _run_labels(runs)
         pending = st.session_state.pop(PENDING_RUN_STATE_KEY, None)
         if pending in folders:
             st.session_state[picker_key] = pending
         with run_col:
-            chosen = st.selectbox("Run", folders, index=0, key=picker_key,
-                                  format_func=lambda folder: labels.get(folder, folder))
+            chosen = st.selectbox("Run", folders, index=0, key=picker_key)
         path = str(parent / chosen)
     if Path(path).is_dir():
         _rename_section(path, rename_col)
@@ -702,7 +700,7 @@ def _page():
         return md_text(_get(md, *keys))
 
     with heading:
-        st.title(md_text(read_run_name(Path(path).resolve())))
+        st.title(md_text(_run_title(path)))
         st.caption(
             f"Completion: {meta('completion')} \\| "
             f"Genes: {meta('summary', 'genes_completed')}/{meta('summary', 'genes_total')} "

@@ -41,6 +41,17 @@ class ReportTests(unittest.TestCase):
         for values, cls in zip(data["rows"], data["classes"]):
             self.assertEqual(bool(values[name]), bool(cls))
 
+    def test_title_is_the_folder_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp) / "Copied"
+            shutil.copytree(FIXTURE, run)
+            meta = json.loads((run / "metadata.json").read_text())
+            meta["run_name"] = "Original"
+            (run / "metadata.json").write_text(json.dumps(meta))
+            html = report.build_report(run)
+        self.assertIn("<h1>Copied</h1>", html)
+        self.assertNotIn("Original", html)
+
     def test_script_text_cannot_close_the_script_element(self):
         self.assertEqual(report._script_json({"a": "</script><b>"}), '{"a":"<\\/script><b>"}')
 

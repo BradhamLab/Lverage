@@ -281,16 +281,11 @@ def build_report(run_dir):
     ValueError
         If the run has no ``results_full.csv``.
     """
-    from lverage.run_naming import read_run_name
-
     bundle = load_bundle(run_dir)
     data = circos_data(bundle)
     if data is None:
         raise ValueError("The report needs results_full.csv, which this run does not have.")
-    try:
-        name = read_run_name(Path(run_dir).resolve())
-    except Exception:  # A report without a run name is still useful.
-        name = Path(run_dir).name
+    name = Path(run_dir).resolve().name   # the folder is the run's name, as in the viewer
     page = (COMPONENT_DIR / "index.html").read_text(encoding="utf-8")
     circos_js = (COMPONENT_DIR / "circos.js").read_text(encoding="utf-8")
     head, _, rest = page.partition("<body>")

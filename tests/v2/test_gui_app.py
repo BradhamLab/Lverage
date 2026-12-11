@@ -326,6 +326,23 @@ class AppTests(unittest.TestCase):
             writer.writerows(rows)
         return parent
 
+    def test_title_and_picker_follow_folder_not_stale_metadata_name(self):
+        parent = self.make_parent()
+        for folder in ("lverage.20261129_0900", "lverage.20261130_1043"):
+            meta_path = parent / folder / "metadata.json"
+            meta = json.loads(meta_path.read_text())
+            meta["run_name"] = "Demo"            # as left by copying a folder in Finder
+            meta_path.write_text(json.dumps(meta))
+        at = self.run_app(parent)
+        box = [b for b in at.selectbox if b.label == "Run"][0]
+        self.assertEqual(list(box.options),
+                         ["lverage.20261130_1043", "lverage.20261129_0900"])
+        self.assertIn("lverage\\.20261130\\_1043", at.title[0].value)
+        self.assertEqual(self.rename_box(at).value, "lverage.20261130_1043")
+        box.set_value("lverage.20261129_0900").run()
+        self.assertIn("lverage\\.20261129\\_0900", at.title[0].value)
+        self.assertEqual(self.rename_box(at).value, "lverage.20261129_0900")
+
     def test_run_picker_for_parent_folder(self):
         at = self.run_app(self.make_parent())
         self.assertEqual(len(at.exception), 0)
