@@ -216,14 +216,14 @@ STYLE_CSS = """
 [data-testid="stMainBlockContainer"] h1 { padding: 0 0 0.25rem; }
 [data-testid="stMainBlockContainer"] h2 { padding: 1rem 0 0.25rem; }
 [data-testid="stMainBlockContainer"] h3 { padding: 0.25rem 0 0.4rem; }
-/* Top bar: a band in the Lverage teal, with white text and bold control titles. */
-.st-key-lv-topbar { background: #2A6470; border-radius: 12px; padding: 14px 20px 16px;
+/* Top bar: a band in the tan of the Lverage logo, with dark text and bold control titles. */
+.st-key-lv-topbar { background: #A9A99A; border-radius: 12px; padding: 14px 20px 16px;
   margin-bottom: 0.5rem; }
 .st-key-lv-topbar h1, .st-key-lv-topbar [data-testid="stCaptionContainer"],
-.st-key-lv-topbar [data-testid="stCaptionContainer"] p { color: #FFFFFF; }
-.st-key-lv-topbar [data-testid="stCaptionContainer"] { opacity: 0.85; }
+.st-key-lv-topbar [data-testid="stCaptionContainer"] p { color: #1F2A2E; }
+.st-key-lv-topbar [data-testid="stCaptionContainer"] { opacity: 0.9; }
 .st-key-lv-topbar [data-testid="stWidgetLabel"] p, .st-key-lv-topbar .lv-label {
-  color: #FFFFFF; font-weight: 700; font-size: 0.95rem; }
+  color: #1F2A2E; font-weight: 700; font-size: 0.95rem; }
 .lv-label { margin: 0 0 0.25rem; line-height: 1.6; }
 .st-key-lv-topbar [data-testid="stMarkdownContainer"]:has(.lv-label) { margin-bottom: -0.75rem; }
 .lv-footer { margin-top: 2rem; padding-top: 0.75rem; font-size: 0.8rem; line-height: 1.5;

@@ -626,6 +626,26 @@ class AppTests(unittest.TestCase):
             self.assertIn("⬇ PNG", labels)
             self.assertIn("Save matrix", labels)
 
+    def test_circos_table_shows_compact_columns_plus_evalue(self):
+        from lverage.cli import RESULT_HEADERS
+        at = self.run_with_pins(["q:GENE1"])
+        frame = at.tabs[0].get("dataframe")[0].value
+        expected = {c for c in RESULT_HEADERS if c != "Motif PFM JSON"} | {"BLAST E-value"}
+        self.assertEqual(set(frame.columns), expected)
+        self.assertEqual(len(frame.columns), 10)
+        self.assertEqual(list(frame.columns[:5]),
+                         ["Gene", "Motif Name", "JASPAR Tool DBD Identity Ratio",
+                          "Ortholog Species", "Hit Pfam Name"])
+
+    def test_short_ratio_header_and_csv_default_format(self):
+        at = self.run_app()
+        self.select(at, 0)
+        proto = at.tabs[1].get("dataframe")[0].proto
+        self.assertIn('"label": "JASPAR IR"', proto.columns)
+        self.assertIn('"label": "Global ID %"', proto.columns)
+        box = [b for b in at.tabs[1].selectbox if b.label == "Format"][0]
+        self.assertEqual(box.value, "CSV (counts)")
+
     def test_circos_ribbon_selection(self):
         at = self.run_with_pins(["q:GENE2|R:Homeodomain"])
         self.assertTrue(any("2 of 9 rows" in m.value for m in at.tabs[0].markdown))

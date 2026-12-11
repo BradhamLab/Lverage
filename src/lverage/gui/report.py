@@ -16,15 +16,21 @@ from .bundle import BundleError, PFM_COLUMN, load_bundle, ordered_columns
 from .circos import (
     GENE, MOTIF_CLASS, MOTIF_NAME, UNCLASSIFIED, circos_data, data_json, motif_classes)
 from .overview import infer_species
+from lverage.cli import RESULT_HEADERS
 
 COMPONENT_DIR = Path(__file__).with_name("circos_component")
+# The table shows the compact results.csv columns plus the E-value, as in the viewer;
+# the CSV download keeps every column but the PFM.
+TABLE_COLUMNS = tuple(c for c in RESULT_HEADERS if c != PFM_COLUMN) + ("BLAST E-value",)
+SHORT_HEADERS = {"JASPAR Tool DBD Identity Ratio": "JASPAR IR",
+                 "Global Alignment Identity Percent": "Global ID %"}
 DEFAULT_NAME = "lverage_report.html"
 
 REPORT_CSS = """
   body { background: var(--bg); }
-  .lv-head { padding: 18px 22px 16px; margin: 12px 14px 4px; background: #2A6470; border-radius: 12px; }
-  .lv-head h1 { margin: 0 0 4px; color: #FFFFFF; }
-  .lv-head p { margin: 0; color: #FFFFFF; opacity: 0.85; font-size: 13px; }
+  .lv-head { padding: 18px 22px 16px; margin: 12px 14px 4px; background: #A9A99A; border-radius: 12px; }
+  .lv-head h1 { margin: 0 0 4px; color: #1F2A2E; }
+  .lv-head p { margin: 0; color: #1F2A2E; opacity: 0.9; font-size: 13px; }
   .lv-head h1 { font-size: 28px; }
   h2.lv-fig, #lv-rows h2 { font-size: 21px; font-weight: 650; margin: 0; }
   h2.lv-fig { padding: 14px 20px 0; }
@@ -126,7 +132,8 @@ REPORT_JS = r"""
     $("lv-count").textContent = rows.length.toLocaleString() + " of " + R.rows.length.toLocaleString() + " rows";
     var head = "<tr><th scope='col'>Logo</th>" + shown.map(function (c) {
       var s = c === sortCol ? (sortDir > 0 ? "ascending" : "descending") : "none";
-      return "<th scope='col' data-col='" + esc(c) + "' aria-sort='" + s + "' title='Sort by this column'>" + esc(c) + "</th>";
+      var label = (R.short && R.short[c]) || c;
+      return "<th scope='col' data-col='" + esc(c) + "' aria-sort='" + s + "' title='" + esc(c) + " (click to sort)'>" + esc(label) + "</th>";
     }).join("") + "</tr>";
     var api = window.__circos, body = rows.slice(0, limit).map(function (i) {
       var mid = cell(i, "Motif Matrix ID");
@@ -235,8 +242,9 @@ def _row_data(bundle):
         name = str(row.get(MOTIF_NAME) or "").strip()
         cls = str(row.get(MOTIF_CLASS) or "").strip()
         row_classes.append((cls or classes.get(name) or UNCLASSIFIED) if name else "")
+    table = [c for c in ordered_columns(TABLE_COLUMNS) if c in columns]
     return dict(columns=columns, rows=rows, species=species, classes=row_classes,
-                table=columns)
+                table=table, short=SHORT_HEADERS)
 
 
 def _meta_line(bundle):

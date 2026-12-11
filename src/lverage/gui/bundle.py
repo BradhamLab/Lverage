@@ -544,9 +544,9 @@ def resolve_output_dir(argv, env):
 
 # Columns shown first in the results tables, in this order; the rest follow in file order.
 LEADING_COLUMNS = (
-    "Gene", "Motif Name", "JASPAR Tool DBD Identity Ratio",
-    "Global Alignment Identity Percent", "BLAST E-value", "Ortholog Species",
-    "Hit Pfam Name", "Query Pfam Name")
+    "Gene", "Motif Name", "JASPAR Tool DBD Identity Ratio", "Ortholog Species",
+    "Hit Pfam Name", "Query Pfam Name", "Global Alignment Identity Percent",
+    "BLAST E-value")
 _EVALUE = "BLAST E-value"
 _EVALUE_KEY = ("Gene", "ORF ID", "BLAST Description", "Global Alignment Identity Percent",
                "Motif Name")

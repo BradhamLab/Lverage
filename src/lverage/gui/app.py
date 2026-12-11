@@ -27,6 +27,7 @@ from lverage.gui.theme import (
     DEFAULT_LOGO_SCHEME, LOGO_CARD, LOGO_SCHEMES, chart_palette, logo_colours_for, footer_html, load_logo_bytes,
     TYPOGRAPHY, theme_options,
     style_block)
+from lverage.cli import RESULT_HEADERS
 from lverage.run_naming import read_run_name, rename_block_reason, rename_run
 
 HIDDEN_COLUMN = PFM_COLUMN
@@ -39,8 +40,13 @@ FULL_CHOICE = "Full (results_full.csv)"
 RANGE_COLUMNS = ("Global Alignment Identity Percent", "BLAST Identity Percent",
                  "JASPAR Tool DBD Identity Ratio")
 EVALUE_COLUMN = "BLAST E-value"
-FORMATS = {"MEME": (to_meme, ".meme"), "JASPAR": (to_jaspar, ".jaspar"),
-           "TRANSFAC": (to_transfac, ".transfac"), "CSV (counts)": (None, ".csv")}
+RATIO_COLUMN = "JASPAR Tool DBD Identity Ratio"
+GLOBAL_COLUMN = "Global Alignment Identity Percent"
+# The circos selection table shows the compact results.csv columns plus the E-value;
+# its downloads keep every column of results_full.csv.
+SELECTION_COLUMNS = tuple(c for c in RESULT_HEADERS if c != PFM_COLUMN) + (EVALUE_COLUMN,)
+FORMATS = {"CSV (counts)": (None, ".csv"), "MEME": (to_meme, ".meme"),
+           "JASPAR": (to_jaspar, ".jaspar"), "TRANSFAC": (to_transfac, ".transfac")}
 FORMAT_STATE_KEY = "motif_format_choice"
 INDICES_STATE_KEY = "_results_indices"
 CIRCOS_INDICES_STATE_KEY = "_circos_indices"
@@ -354,7 +360,12 @@ def _table_with_panels(rows, columns, indices, key_parts, state_key, logo_colour
         event = st.dataframe(
             _to_frame(rows, indices, columns), on_select="rerun",
             selection_mode="single-cell", hide_index=False,
-            column_config={EVALUE_COLUMN: st.column_config.NumberColumn(format="%.2e")},
+            column_config={
+                EVALUE_COLUMN: st.column_config.NumberColumn(format="%.3g"),
+                RATIO_COLUMN: st.column_config.NumberColumn(
+                    "JASPAR IR", help="JASPAR Tool DBD Identity Ratio"),
+                GLOBAL_COLUMN: st.column_config.NumberColumn(
+                    "Global ID %", help="Global Alignment Identity Percent")},
             width="stretch", height=TABLE_HEIGHT, key=key)
     selected = selected_row_index((), indices, event.selection.cells)
     with right:
@@ -457,7 +468,8 @@ def _circos_selection(bundle, pins, logo_colours, digest):
     with fourth:
         _excel_button(rows, indices, columns, logo_colours,
                       "results_full_circos_selection.xlsx", "circos_excel_" + digest)
-    _table_with_panels(rows, columns, indices, (str(bundle.path), "circos"),
+    shown = [c for c in SELECTION_COLUMNS if c in columns]
+    _table_with_panels(rows, shown, indices, (str(bundle.path), "circos"),
                        CIRCOS_INDICES_STATE_KEY, logo_colours)
 
 

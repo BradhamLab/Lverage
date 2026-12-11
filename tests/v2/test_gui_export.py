@@ -29,7 +29,8 @@ class ColumnTests(unittest.TestCase):
         out = ordered_columns(bundle.full_columns)
         lead = [c for c in LEADING_COLUMNS if c in bundle.full_columns]
         self.assertEqual(out[:len(lead)], lead)
-        self.assertEqual(out[:5], ["Gene", "Motif Name", "JASPAR Tool DBD Identity Ratio",
+        self.assertEqual(out[:8], ["Gene", "Motif Name", "JASPAR Tool DBD Identity Ratio",
+                                   "Ortholog Species", "Hit Pfam Name", "Query Pfam Name",
                                    "Global Alignment Identity Percent", "BLAST E-value"])
         self.assertEqual(sorted(out), sorted(bundle.full_columns))
         rest = [c for c in bundle.full_columns if c not in lead]
