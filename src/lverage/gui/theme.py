@@ -232,9 +232,9 @@ STYLE_CSS = """
 .lv-cmp-row:last-child { border-bottom: 0; }
 .lv-cmp-label { font-size: 0.85rem; line-height: 1.35; }
 .lv-cmp-label b { display: block; font-size: 0.95rem; }
-.lv-cmp-label span { opacity: 0.8; }
 .lv-cmp-ruler { padding: 0 0 2px; }
-.lv-cmp-ticks { display: flex; font-size: 0.75rem; opacity: 0.75; font-variant-numeric: tabular-nums; }
+.lv-cmp-ticks { display: flex; font-size: 0.75rem; font-variant-numeric: tabular-nums; }
+.lv-cmp-note { font-size: 0.85rem; margin: 0.35rem 0 0; }
 .lv-cmp-ticks span { text-align: center; }
 .lv-label { margin: 0 0 0.25rem; line-height: 1.6; }
 .st-key-lv-topbar [data-testid="stMarkdownContainer"]:has(.lv-label) { margin-bottom: -0.75rem; }
@@ -281,15 +281,32 @@ STYLE_CSS = """
 """
 
 
-def style_block():
+# In the dark theme the primary colour is the light seafoam, so the text on it (chips
+# in multiselects, primary buttons) must be dark, not Streamlit's default white.
+DARK_ON_PRIMARY_CSS = """
+[data-baseweb="tag"], [data-baseweb="tag"] span, [data-baseweb="tag"] svg {
+  color: #0F1E22 !important; fill: #0F1E22 !important; }
+[data-testid="stBaseButton-primary"], [data-testid="stBaseButton-primary"] p {
+  color: #0F1E22 !important; }
+"""
+
+
+def style_block(theme_type="light"):
     """Return the ``<style>`` element for the footer, logo card and accessibility rules.
+
+    Parameters
+    ----------
+    theme_type : str, optional
+        ``"light"`` or ``"dark"``; the dark theme also gets dark text on the primary
+        colour.
 
     Returns
     -------
     str
         HTML for one ``<style>`` element.
     """
-    return f"<style>{STYLE_CSS}</style>"
+    extra = DARK_ON_PRIMARY_CSS if theme_type == "dark" else ""
+    return f"<style>{STYLE_CSS}{extra}</style>"
 
 
 def footer_html():

@@ -57,7 +57,8 @@ RENAME_DONE_STATE_KEY = "_rename_done"
 COMPARE_STATE_KEY = "_compare_entries"
 TABS_KEY = "lv_main_tab"
 COMPARE_TAB = "Comparisons"
-TAB_LABELS = ["Overview", COMPARE_TAB, "Errors", "Run Info"]
+RESULTS_TAB = "All Results"
+TAB_LABELS = ["Overview", COMPARE_TAB, RESULTS_TAB, "Errors", "Run Info"]
 PENDING_RUN_STATE_KEY = "_pending_run_choice"
 TABLE_KEY_PREFIX = "results_table_"
 CIRCOS_HINT = ("Click a gene, motif, group or ribbon in the plot to lock it; its result rows "
@@ -332,8 +333,15 @@ def _results_tab(bundle, logo_colours, pins=()):
 
 
 def _start_compare(entries):
-    """Button callback: compare these entries and open the Comparisons tab."""
-    st.session_state[COMPARE_STATE_KEY] = list(entries)
+    """Button callback: add these entries to the comparison and open the Comparisons tab.
+
+    Rows already compared stay, so motifs ticked in one table (say, under the circos
+    plot) are kept when more are added from another (All Results).
+    """
+    current = list(st.session_state.get(COMPARE_STATE_KEY) or [])
+    have = {e["label"] for e in current}
+    current += [e for e in entries if e["label"] not in have]
+    st.session_state[COMPARE_STATE_KEY] = current
     st.session_state[TABS_KEY] = COMPARE_TAB
 
 
@@ -347,7 +355,7 @@ def _comparison_section(logo_colours):
     entries = st.session_state.get(COMPARE_STATE_KEY) or []
     if not entries:
         st.info("Nothing to compare yet. Tick the boxes at the left of rows in a table "
-                "(under the circos plot or below), then press Compare Selected.")
+                "(under the circos plot, or in All Results), then press Add to Comparison.")
         return
     labels = [e["label"] for e in entries]
     digest = hashlib.sha1(repr(labels).encode()).hexdigest()[:10]
@@ -359,11 +367,13 @@ def _comparison_section(logo_colours):
         st.button("Clear Comparison", on_click=_clear_compare, width="stretch",
                   key="compare_clear")
     picked = [e for e in entries if e["label"] in shown]
-    html = comparison_html(picked, logo_colours, LOGO_CARD[_theme_type()])
+    background, border, _ = LOGO_CARD[_theme_type()]
+    ink = "#FFFFFF" if _theme_type() == "dark" else "#000000"
+    html = comparison_html(picked, logo_colours, (background, border, ink))
     if html:
         st.markdown(html, unsafe_allow_html=True)
-        st.caption("Logos share one position scale (position 1 at the left), in "
-                   "information content (bits).")
+        st.markdown('<p class="lv-cmp-note">Logos share one position scale (position 1 at '
+                    "the left), in information content (bits).</p>", unsafe_allow_html=True)
     with st.expander("Motif Matrices", expanded=False):
         choice = st.selectbox("Matrix to show", labels, key="compare_matrix_" + digest)
         entry = entries[labels.index(choice)]
@@ -376,12 +386,10 @@ def _comparison_section(logo_colours):
                       key_prefix="compare")
 
 
-def _comparisons_tab(bundle, logo_colours, pins):
-    """Render the Comparisons tab: the motif comparison, then every result row."""
+def _comparisons_tab(logo_colours):
+    """Render the Comparisons tab."""
     _section("Motif Comparison")
     _comparison_section(logo_colours)
-    _section("All Results")
-    _results_tab(bundle, logo_colours, pins)
 
 
 def _compact_with_evalues(bundle):
@@ -433,10 +441,11 @@ def _table_with_panels(rows, columns, indices, key_parts, state_key, logo_colour
         chosen = compare_entries(rows, [indices[p] for p in ticked])
         go, note = st.columns([1, 2], vertical_alignment="center")
         with go:
-            st.button(f"Compare Selected ({len(chosen)})", key=f"{state_key}_compare",
+            st.button(f"Add to Comparison ({len(chosen)})", key=f"{state_key}_compare",
                       type="primary", disabled=not chosen, width="stretch",
                       on_click=_start_compare, args=(chosen,),
-                      help="Stack the logos of the ticked rows in the Comparisons tab.")
+                      help="Add the ticked rows' motifs to the Comparisons tab and open it. "
+                           "Motifs already there stay.")
         with note:
             st.caption("Tick the boxes at the left of the rows to compare their motifs."
                        if not ticked else
@@ -810,12 +819,14 @@ def _page():
     logo_colours = logo_colours_for(scheme, _theme_type())
     circos_logos = {"light": logo_colours_for(scheme, "light"),
                     "dark": logo_colours_for(scheme, "dark")}
-    tab_overview, tab_results, tab_errors, tab_info = st.tabs(
+    tab_overview, tab_compare, tab_results, tab_errors, tab_info = st.tabs(
         TAB_LABELS, key=TABS_KEY, on_change="rerun")
     with tab_overview:
         pins = _overview_tab(bundle, logo_colours, circos_logos)
+    with tab_compare:
+        _comparisons_tab(logo_colours)
     with tab_results:
-        _comparisons_tab(bundle, logo_colours, pins)
+        _results_tab(bundle, logo_colours, pins)
     with tab_errors:
         if "errors.csv" in bundle.missing:
             st.info("No errors file to show.")
@@ -842,7 +853,7 @@ def main():
     st.set_page_config(layout="wide", page_title="Lverage results",
                        initial_sidebar_state="collapsed")
     _apply_typography()
-    st.markdown(style_block(), unsafe_allow_html=True)
+    st.markdown(style_block(_theme_type()), unsafe_allow_html=True)
     _page()
     st.markdown(footer_html(), unsafe_allow_html=True)
 

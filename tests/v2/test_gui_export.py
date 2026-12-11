@@ -116,3 +116,11 @@ class CompareTests(unittest.TestCase):
         self.assertIn(f'width="{6 * COLUMN_PX}"', html)       # 6 positions, same scale
         self.assertEqual(html.count(f'<span style="width:{COLUMN_PX}px">'), 6)   # ruler to 6
         self.assertEqual(comparison_html([]), "")
+
+
+class DarkTextOnPrimaryTests(unittest.TestCase):
+    def test_dark_theme_gets_dark_text_on_primary(self):
+        from lverage.gui.theme import style_block
+        self.assertIn('[data-baseweb="tag"]', style_block("dark"))
+        self.assertIn("stBaseButton-primary", style_block("dark"))
+        self.assertNotIn('[data-baseweb="tag"]', style_block("light"))

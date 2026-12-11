@@ -69,6 +69,27 @@ REPORT_CSS = """
   table.lv-mat th, table.lv-mat td { padding: 3px 8px; border-bottom: 1px solid var(--grid); text-align: right;
                                      font-variant-numeric: tabular-nums; }
   table.lv-mat th { background: var(--panel); position: static; cursor: default; }
+  table.lv td.tick, table.lv th.tick { width: 28px; text-align: center; padding: 4px; cursor: default; }
+  table.lv input[type=checkbox] { cursor: pointer; }
+  .lv-cmp-bar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 8px 0 0; font-size: 13px; }
+  .lv-cmp-bar .lv-count { color: var(--ink2); }
+  button.lv-primary { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+  button:disabled { opacity: 0.45; cursor: default; }
+  #lv-compare { padding: 4px 20px 24px; }
+  #lv-compare h2 { font-size: 21px; font-weight: 650; margin: 6px 0 8px; }
+  .lv-chips { display: flex; flex-wrap: wrap; gap: 6px 10px; margin: 0 0 10px; font-size: 13px; }
+  .lv-chips label { border: 1px solid var(--grid); border-radius: 999px; padding: 3px 10px; background: var(--panel); }
+  .lv-cmp { background: var(--lg-bg); border: 1px solid var(--grid); border-radius: 8px; padding: 10px 14px; overflow-x: auto; }
+  .lv-cmp-row { display: grid; grid-template-columns: 230px max-content; align-items: center; gap: 14px;
+                padding: 6px 0; border-bottom: 1px solid var(--grid); }
+  .lv-cmp-row:last-child { border-bottom: 0; }
+  .lv-cmp-label { font-size: 12.5px; line-height: 1.35; color: var(--ink); }
+  .lv-cmp-label b { display: block; font-size: 14px; color: var(--ink); }
+  .lv-cmp-ticks { display: flex; font-size: 11px; color: var(--ink); font-variant-numeric: tabular-nums; }
+  .lv-cmp-ticks span { text-align: center; }
+  details.lv-mats { margin-top: 12px; border: 1px solid var(--grid); border-radius: 8px; padding: 8px 12px; }
+  details.lv-mats summary { cursor: pointer; font-weight: 600; }
+  details.lv-mats .lv-mat-tools { display: flex; gap: 10px; align-items: center; margin: 10px 0; font-size: 13px; }
   .lv-foot { padding: 0 20px 20px; color: var(--ink2); font-size: 12px; }
 """
 
@@ -83,6 +104,8 @@ REPORT_JS = r"""
              "JASPAR Tool DBD Identity Ratio": 1};
   var PAGE = 200;
   var pins = [], limit = PAGE, sortCol = null, sortDir = 1, chosen = null;
+  var ticked = [], compared = [], hiddenCmp = {};          // row indices, in the order ticked
+  var COL_PX = 34;
   var $ = function (id) { return document.getElementById(id); };
   var esc = function (t) { return String(t).replace(/[&<>"]/g, function (c) {
     return {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]; }); };
@@ -130,7 +153,8 @@ REPORT_JS = r"""
     $("lv-body").hidden = pins.length === 0;
     if (!pins.length) return;
     $("lv-count").textContent = rows.length.toLocaleString() + " of " + R.rows.length.toLocaleString() + " rows";
-    var head = "<tr><th scope='col'>Logo</th>" + shown.map(function (c) {
+    var head = "<tr><th scope='col' class='tick' title='Tick rows to compare their motifs'>&#10003;</th>" +
+      "<th scope='col'>Logo</th>" + shown.map(function (c) {
       var s = c === sortCol ? (sortDir > 0 ? "ascending" : "descending") : "none";
       var label = (R.short && R.short[c]) || c;
       return "<th scope='col' data-col='" + esc(c) + "' aria-sort='" + s + "' title='" + esc(c) + " (click to sort)'>" + esc(label) + "</th>";
@@ -138,7 +162,9 @@ REPORT_JS = r"""
     var api = window.__circos, body = rows.slice(0, limit).map(function (i) {
       var mid = cell(i, "Motif Matrix ID");
       var logo = mid && api && api.logoSVG ? api.logoSVG(mid, 120, 34) : "";
-      return "<tr data-i='" + i + "'" + (i === chosen ? " class='on'" : "") + "><td class='logo'>" + logo + "</td>" + shown.map(function (c) {
+      var box = "<td class='tick'><input type='checkbox' data-tick='" + i + "'" +
+        (ticked.indexOf(i) >= 0 ? " checked" : "") + " aria-label='Tick row " + (i + 1) + " to compare'></td>";
+      return "<tr data-i='" + i + "'" + (i === chosen ? " class='on'" : "") + ">" + box + "<td class='logo'>" + logo + "</td>" + shown.map(function (c) {
         var cls = c in NUM ? "num" : c === "BLAST Description" ? "desc" : "";
         var v = cell(i, c);
         return "<td class='" + cls + "'" + (cls === "desc" ? " title='" + esc(v) + "'" : "") + ">" + esc(v) + "</td>";
@@ -146,6 +172,7 @@ REPORT_JS = r"""
     }).join("");
     $("lv-table").innerHTML = "<thead>" + head + "</thead><tbody>" + body + "</tbody>";
     side(rows);
+    tickBar();
     var more = rows.length - limit;
     $("lv-more").hidden = more <= 0;
     $("lv-more").textContent = "Show " + Math.min(PAGE, more) + " more (" + more.toLocaleString() + " not shown)";
@@ -178,6 +205,78 @@ REPORT_JS = r"""
       b.onclick = function () { if (api && api.saveLogo) api.saveLogo(mid, b.getAttribute("data-fmt")); };
     });
   }
+  function withMotif(list) {
+    return list.filter(function (i) { return !!window.LV_DATA.matrices[cell(i, "Motif Matrix ID")]; });
+  }
+  function tickBar() {
+    var n = withMotif(ticked).length, b = $("lv-compare-btn");
+    b.textContent = "Add to Comparison (" + n + ")";
+    b.disabled = n === 0;
+    $("lv-tick-note").textContent = !ticked.length ? "Tick the boxes at the left of the rows to compare their motifs." :
+      ticked.length + " row" + (ticked.length === 1 ? "" : "s") + " ticked" +
+      (n === ticked.length ? "" : "; " + (ticked.length - n) + " without a motif left out") + ".";
+    $("lv-untick").hidden = !ticked.length;
+  }
+  function label(i) {
+    var mid = cell(i, "Motif Matrix ID"), m = window.LV_DATA.matrices[mid];
+    return mid + " " + ((m && m.name) || cell(i, "Motif Name"));
+  }
+  function compare() {
+    var el = $("lv-compare"), api = window.__circos;
+    el.hidden = compared.length === 0;
+    if (!compared.length) return;
+    var chips = compared.map(function (i) {
+      return "<label><input type='checkbox' data-show='" + i + "'" + (hiddenCmp[i] ? "" : " checked") + "> " +
+        esc(label(i)) + " · " + esc(cell(i, "Gene")) + " · row " + (i + 1) + "</label>";
+    }).join("");
+    var shownRows = compared.filter(function (i) { return !hiddenCmp[i]; });
+    var widest = 1;
+    var lines = shownRows.map(function (i) {
+      var mid = cell(i, "Motif Matrix ID"), n = window.LV_DATA.matrices[mid].p.length;
+      widest = Math.max(widest, n);
+      var details = [cell(i, "Gene"), cell(i, "Ortholog Species"),
+        cell(i, "JASPAR Tool DBD Identity Ratio") ? "JASPAR IR " + cell(i, "JASPAR Tool DBD Identity Ratio") : "",
+        cell(i, "Motif Class")].filter(Boolean).map(esc).join(" · ");
+      return "<div class='lv-cmp-row'><div class='lv-cmp-label'><b>" + esc(label(i)) + "</b>" + details +
+        "</div><div>" + api.logoSVG(mid, n * COL_PX, 96) + "</div></div>";
+    });
+    var ticks = "";
+    for (var k = 1; k <= widest; k++) ticks += "<span style='width:" + COL_PX + "px'>" + k + "</span>";
+    var ruler = "<div class='lv-cmp-row'><div class='lv-cmp-label'>Position</div><div class='lv-cmp-ticks'>" + ticks + "</div></div>";
+    var options = compared.map(function (i, k) {
+      return "<option value='" + i + "'>" + esc(label(i)) + " · " + esc(cell(i, "Gene")) + " · row " + (i + 1) + "</option>";
+    }).join("");
+    var open = $("lv-mats") && $("lv-mats").open, pick = $("lv-mat-pick") ? $("lv-mat-pick").value : null;
+    $("lv-compare-body").innerHTML =
+      "<div class='lv-chips'>" + chips + "</div>" +
+      (lines.length ? "<div class='lv-cmp'>" + ruler + lines.join("") + "</div>" +
+        "<p class='lv-hint'>Logos share one position scale (position 1 at the left), in information content (bits).</p>"
+        : "<p class='lv-hint'>Tick a motif above to show it.</p>") +
+      "<details class='lv-mats' id='lv-mats'" + (open ? " open" : "") + "><summary>Motif Matrices</summary>" +
+      "<div class='lv-mat-tools'><label>Matrix to show <select id='lv-mat-pick'>" + options + "</select></label>" +
+      "<button type='button' id='lv-mat-csv'>⬇ Matrix CSV</button></div><div id='lv-mat-body'></div></details>";
+    if (pick !== null && compared.indexOf(+pick) >= 0) $("lv-mat-pick").value = pick;
+    matrix();
+    $("lv-mat-pick").onchange = matrix;
+    $("lv-mat-csv").onclick = function () {
+      var i = +$("lv-mat-pick").value, mid = cell(i, "Motif Matrix ID"), m = window.LV_DATA.matrices[mid];
+      var text = "Pos,A,C,G,T\n" + m.p.map(function (c, k) { return (k + 1) + "," + c.join(","); }).join("\n") + "\n";
+      download(new Blob([text], {type: "text/csv"}), "matrix_" + mid + "_" + cell(i, "Gene").replace(/[^A-Za-z0-9]+/g, "-") + ".csv");
+    };
+  }
+  function matrix() {
+    var i = +$("lv-mat-pick").value, m = window.LV_DATA.matrices[cell(i, "Motif Matrix ID")];
+    $("lv-mat-body").innerHTML = "<table class='lv-mat'><thead><tr><th>Pos</th><th>A</th><th>C</th><th>G</th><th>T</th></tr></thead><tbody>" +
+      m.p.map(function (c, k) {
+        return "<tr><td>" + (k + 1) + "</td>" + c.map(function (v) { return "<td>" + v.toFixed(3) + "</td>"; }).join("") + "</tr>";
+      }).join("") + "</tbody></table><p class='lv-hint'>Position probability matrix.</p>";
+  }
+  function download(blob, name) {
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+  }
   function csv() {
     var q = function (v) { v = String(v); return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
     var lines = [R.columns.map(q).join(",")];
@@ -193,6 +292,7 @@ REPORT_JS = r"""
   window.lvEmit = function (value) {
     if (value && value.theme) {
       try { localStorage.setItem("lverage-report-theme", value.theme); } catch (e) {}
+      compare();                                  // redraw the compared logos in the new theme
     }
     var next = value && Array.isArray(value.pins) ? value.pins : [];
     if (JSON.stringify(next) !== JSON.stringify(pins)) { pins = next; limit = PAGE; }
@@ -201,7 +301,26 @@ REPORT_JS = r"""
   $("lv-only-motif").onchange = function () { limit = PAGE; render(); };
   $("lv-more").onclick = function () { limit += PAGE; render(); };
   $("lv-csv").onclick = csv;
+  $("lv-compare-btn").onclick = function () {
+    withMotif(ticked).forEach(function (i) { if (compared.indexOf(i) < 0) compared.push(i); });
+    compare();
+    $("lv-compare").scrollIntoView({behavior: "smooth", block: "start"});
+  };
+  $("lv-untick").onclick = function () { ticked = []; render(); };
+  $("lv-compare-clear").onclick = function () { compared = []; compare(); };
+  $("lv-compare").addEventListener("change", function (ev) {
+    var box = ev.target.closest("input[data-show]"); if (!box) return;
+    hiddenCmp[+box.getAttribute("data-show")] = !box.checked;
+    compare();
+  });
   $("lv-table").addEventListener("click", function (ev) {
+    var box = ev.target.closest("input[data-tick]");
+    if (box) {
+      var i = +box.getAttribute("data-tick"), at = ticked.indexOf(i);
+      if (box.checked && at < 0) ticked.push(i); else if (!box.checked && at >= 0) ticked.splice(at, 1);
+      tickBar(); return;
+    }
+    if (ev.target.closest("td.tick")) return;
     var tr = ev.target.closest("tr[data-i]");
     if (tr) { chosen = +tr.getAttribute("data-i"); render(); return; }
     var th = ev.target.closest("th[data-col]"); if (!th) return;
@@ -248,15 +367,19 @@ def _row_data(bundle):
 
 
 def _meta_line(bundle):
-    """Return the one-line run summary shown under the title."""
+    """Return the one-line run summary shown under the title, as in the viewer."""
     md = bundle.metadata if isinstance(bundle.metadata, dict) else {}
     summary = md.get("summary") if isinstance(md.get("summary"), dict) else {}
+    done, total = summary.get("genes_completed"), summary.get("genes_total")
     parts = []
-    if md.get("completion"):
-        parts.append(f"Completion: {md['completion']}")
-    if summary.get("genes_total") is not None:
-        parts.append(f"Genes: {summary.get('genes_completed', '?')}/{summary['genes_total']} completed, "
-                     f"{summary.get('genes_failed', 0)} failed")
+    if total is not None:
+        text = f"Completed: {done if done is not None else '?'}/{total} genes"
+        if isinstance(done, int) and isinstance(total, int) and total > 0:
+            text += f" ({100 * done / total:.0f}%)"
+        parts.append(text)
+        parts.append(f"Failed: {summary.get('genes_failed', 0)}")
+    if md.get("completion") and md.get("completion") != "completed":
+        parts.append(f"Status: {md['completion']}")
     parts.append(f"{len(bundle.full_rows):,} result rows")
     return " | ".join(parts)
 
@@ -309,9 +432,17 @@ def build_report(run_dir):
              '<button id="lv-csv" type="button">⬇ Download CSV</button></div>\n'
              '<div class="lv-split"><div>'
              '<div class="lv-wrap"><table class="lv" id="lv-table"></table></div>\n'
-             '<button class="lv-more" id="lv-more" type="button" hidden></button></div>\n'
+             '<button class="lv-more" id="lv-more" type="button" hidden></button>\n'
+             '<div class="lv-cmp-bar"><button id="lv-compare-btn" class="lv-primary" type="button" '
+             'disabled>Add to Comparison (0)</button><button id="lv-untick" type="button" hidden>'
+             'Untick All</button><span class="lv-count" id="lv-tick-note"></span></div></div>\n'
              '<aside class="lv-side" id="lv-side" aria-live="polite"></aside></div>\n'
              '</div>\n</section>\n'
+             '<section id="lv-compare" aria-labelledby="lv-compare-title" hidden>\n'
+             '<h2 id="lv-compare-title">Motif Comparison</h2>\n'
+             '<div class="lv-cmp-bar" style="margin:0 0 10px"><button id="lv-compare-clear" '
+             'type="button">Clear Comparison</button></div>\n'
+             '<div id="lv-compare-body"></div>\n</section>\n'
              '<p class="lv-foot">Made by Lverage. The CSV download has every column of '
              'results_full.csv except the motif PFM.</p>\n')
     # circos.js draws the plot; the table script then listens to it through lvEmit.

@@ -102,7 +102,7 @@ def comparison_html(entries, colours=None, card=("#FFFFFF", "#E6E6E6", "#555555"
                                width=pfm.width * COLUMN_PX)
         title = esc(entry["label"].split(" · ")[0])
         lines.append(f'<div class="lv-cmp-row"><div class="lv-cmp-label"><b>{title}</b>'
-                     f'<span>{details}</span></div><div class="lv-cmp-logo">{logo}</div></div>')
+                     f'{details}</div><div class="lv-cmp-logo">{logo}</div></div>')
     if not lines:
         return ""
     ticks = "".join(f'<span style="width:{COLUMN_PX}px">{k}</span>'
