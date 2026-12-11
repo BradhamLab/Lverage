@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 import sys
 
-from .bundle import BundleError, PFM_COLUMN, load_bundle
+from .bundle import BundleError, PFM_COLUMN, load_bundle, ordered_columns
 from .circos import (
     GENE, MOTIF_CLASS, MOTIF_NAME, UNCLASSIFIED, circos_data, data_json, motif_classes)
 from .overview import infer_species
@@ -20,23 +20,19 @@ from .overview import infer_species
 COMPONENT_DIR = Path(__file__).with_name("circos_component")
 DEFAULT_NAME = "lverage_report.html"
 
-# Columns shown in the table, when the run has them; every column but the PFM goes
-# into the CSV download.
-TABLE_COLUMNS = (
-    "Gene", "Ortholog Species", "BLAST Hit ID", "BLAST Description",
-    "Global Alignment Identity Percent", "BLAST E-value", "Query Coverage Percent",
-    "Motif Matrix ID", "Motif Name", "Motif Class", "JASPAR Tool DBD Identity Ratio")
-
 REPORT_CSS = """
   body { background: var(--bg); }
-  .lv-head { padding: 18px 20px 4px; }
-  .lv-head h1 { font-size: 22px; margin: 0 0 4px; }
-  .lv-head p { margin: 0; color: var(--ink2); font-size: 13px; }
-  .lv-fig { padding: 10px 20px 0; font-size: 15px; font-weight: 600; }
-  .lv-fig span { color: var(--ink2); font-weight: 400; margin-right: 6px; }
+  .lv-head { padding: 18px 22px 16px; margin: 12px 14px 4px; background: #2A6470; border-radius: 12px; }
+  .lv-head h1 { margin: 0 0 4px; color: #FFFFFF; }
+  .lv-head p { margin: 0; color: #FFFFFF; opacity: 0.85; font-size: 13px; }
+  .lv-head h1 { font-size: 28px; }
+  h2.lv-fig, #lv-rows h2 { font-size: 21px; font-weight: 650; margin: 0; }
+  h2.lv-fig { padding: 14px 20px 0; }
+  .lv-name { margin: 0 0 2px; font-size: 14px; }
+  .lv-side .lv-h3b { margin-top: 4px; }
   .lv-cap { padding: 4px 20px 0; color: var(--ink2); font-size: 13px; }
   #lv-rows { padding: 12px 20px 28px; }
-  #lv-rows h2 { font-size: 16px; margin: 6px 0 8px; }
+  #lv-rows h2 { margin: 6px 0 8px; }
   .lv-tools { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; margin-bottom: 8px;
               font-size: 13px; }
   .lv-tools .lv-count { color: var(--ink2); }
@@ -58,7 +54,7 @@ REPORT_CSS = """
   table.lv tbody tr:hover td { background: var(--panel); }
   table.lv tbody tr.on td { background: var(--panel); box-shadow: inset 0 -2px 0 var(--ink2); }
   .lv-side { border: 1px solid var(--grid); border-radius: 8px; padding: 12px 14px; position: sticky; top: 10px; }
-  .lv-side h3 { font-size: 15px; margin: 0 0 2px; }
+  .lv-side h3 { font-size: 17px; margin: 0 0 6px; }
   .lv-side .lv-sub { color: var(--ink2); font-size: 12.5px; margin: 0 0 8px; }
   .lv-side .lv-big { background: var(--lg-bg); border: 1px solid var(--grid); border-radius: 8px; padding: 6px 8px; }
   .lv-side .lv-big-cap { color: var(--lg-ink); font-size: 12px; margin-top: 2px; }
@@ -77,6 +73,7 @@ REPORT_JS = r"""
   var col = {}; R.columns.forEach(function (c, i) { col[c] = i; });
   var shown = R.table.filter(function (c) { return c in col; });
   var NUM = {"Global Alignment Identity Percent": 1, "BLAST E-value": 1, "Query Coverage Percent": 1,
+             "BLAST Identity Ratio": 1, "BLAST Identity Percent": 1, "Query Coverage Ratio": 1,
              "JASPAR Tool DBD Identity Ratio": 1};
   var PAGE = 200;
   var pins = [], limit = PAGE, sortCol = null, sortDir = 1, chosen = null;
@@ -150,7 +147,7 @@ REPORT_JS = r"""
     if (chosen !== null && rows.indexOf(chosen) < 0) chosen = null;
     var el = $("lv-side"), api = window.__circos;
     if (chosen === null) {
-      el.innerHTML = "<h3>Motif</h3><p class='lv-sub'>Click a row to see its motif logo and matrix here.</p>";
+      el.innerHTML = "<h3>Motif Logo</h3><p class='lv-sub'>Click a row to see its motif logo and matrix here.</p>";
       return;
     }
     var mid = cell(chosen, "Motif Matrix ID"), m = window.LV_DATA.matrices[mid];
@@ -163,13 +160,13 @@ REPORT_JS = r"""
       m.p.map(function (c, k) {
         return "<tr><td>" + (k + 1) + "</td>" + c.map(function (v) { return "<td>" + v.toFixed(3) + "</td>"; }).join("") + "</tr>";
       }).join("") + "</tbody></table>";
-    el.innerHTML = "<h3>" + esc(mid) + " " + esc(m.name || "") + "</h3>" +
+    el.innerHTML = "<h3>Motif Logo</h3><p class='lv-name'><b>" + esc(mid) + " " + esc(m.name || "") + "</b></p>" +
       "<p class='lv-sub'>" + title + (cell(chosen, "Motif Class") ? " · " + esc(cell(chosen, "Motif Class")) : "") + "</p>" +
       "<div class='lv-big'>" + (api ? api.logoSVG(mid, "100%", 150) : "") +
       "<div class='lv-big-cap'><b>" + esc(mid) + "</b> · sequence logo, information content (bits)</div></div>" +
       "<div class='lv-save'><button type='button' data-fmt='png'>⬇ Logo PNG</button>" +
       "<button type='button' data-fmt='svg'>⬇ Logo SVG</button></div>" +
-      "<p class='lv-sub'>Position probability matrix</p>" + mat;
+      "<h3 class='lv-h3b'>Motif Matrix</h3><p class='lv-sub'>Position probability matrix</p>" + mat;
     el.querySelectorAll("button[data-fmt]").forEach(function (b) {
       b.onclick = function () { if (api && api.saveLogo) api.saveLogo(mid, b.getAttribute("data-fmt")); };
     });
@@ -229,7 +226,7 @@ def _script_json(value):
 
 def _row_data(bundle):
     """Return the rows for the table: columns, values, species and motif class per row."""
-    columns = [c for c in bundle.full_columns if c != PFM_COLUMN]
+    columns = [c for c in ordered_columns(bundle.full_columns) if c != PFM_COLUMN]
     classes = motif_classes(bundle.full_rows)
     rows, species, row_classes = [], [], []
     for row in bundle.full_rows:
@@ -239,7 +236,7 @@ def _row_data(bundle):
         cls = str(row.get(MOTIF_CLASS) or "").strip()
         row_classes.append((cls or classes.get(name) or UNCLASSIFIED) if name else "")
     return dict(columns=columns, rows=rows, species=species, classes=row_classes,
-                table=list(TABLE_COLUMNS))
+                table=columns)
 
 
 def _meta_line(bundle):
@@ -294,13 +291,12 @@ def build_report(run_dir):
                         f"<title>{escape(name)} · Lverage report</title>")
     head = head.replace("</style>", REPORT_CSS + "</style>\n<script>" + THEME_JS + "</script>")
     intro = (f'<div class="lv-head"><h1>{escape(name)}</h1><p>{escape(_meta_line(bundle))}</p></div>\n'
-             '<div class="lv-fig"><span>Fig. 1</span>Run overview: query genes linked to their '
-             'predicted JASPAR motifs</div>\n'
-             '<p class="lv-cap">Left: query genes grouped by species (inferred from the gene-name '
+             '<h2 class="lv-fig">Run Overview</h2>\n'
+             '<p class="lv-cap">Query genes linked to their predicted JASPAR motifs. Left: query genes grouped by species (inferred from the gene-name '
              'prefix). Right: predicted JASPAR motifs grouped by motif class. Each ribbon links a '
              'gene to a motif through its best-supporting BLAST hit.</p>\n')
     table = ('<section id="lv-rows" aria-labelledby="lv-rows-title">\n'
-             '<h2 id="lv-rows-title">Rows behind the selection</h2>\n'
+             '<h2 id="lv-rows-title">Circos Selection Rows</h2>\n'
              '<p class="lv-hint" id="lv-hint">Click a gene, motif, group or ribbon on the plot to '
              'lock it: its result rows appear here. Lock several to combine them.</p>\n'
              '<div id="lv-body" hidden>\n'

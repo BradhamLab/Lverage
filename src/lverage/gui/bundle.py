@@ -540,3 +540,65 @@ def resolve_output_dir(argv, env):
     if args:
         return args[0]
     return env.get(ENV_VAR) or None
+
+
+# Columns shown first in the results tables, in this order; the rest follow in file order.
+LEADING_COLUMNS = (
+    "Gene", "Motif Name", "JASPAR Tool DBD Identity Ratio",
+    "Global Alignment Identity Percent", "BLAST E-value", "Ortholog Species",
+    "Hit Pfam Name", "Query Pfam Name")
+_EVALUE = "BLAST E-value"
+_EVALUE_KEY = ("Gene", "ORF ID", "BLAST Description", "Global Alignment Identity Percent",
+               "Motif Name")
+
+
+def ordered_columns(columns):
+    """Return ``columns`` with ``LEADING_COLUMNS`` first, the rest in their order.
+
+    Parameters
+    ----------
+    columns : sequence of str
+        Column names.
+
+    Returns
+    -------
+    list of str
+        The same names, reordered.
+    """
+    lead = [c for c in LEADING_COLUMNS if c in columns]
+    return lead + [c for c in columns if c not in lead]
+
+
+def with_evalues(rows, columns, full_rows):
+    """Add the BLAST E-value to compact result rows, looked up in the full rows.
+
+    ``results.csv`` has no E-value column; each compact row takes the value of the
+    first full row with the same gene, ORF, BLAST description, global identity and
+    motif name (blank if none matches).
+
+    Parameters
+    ----------
+    rows : list of dict
+        Compact result rows.
+    columns : sequence of str
+        Their columns.
+    full_rows : list of dict
+        Rows of ``results_full.csv``.
+
+    Returns
+    -------
+    tuple of (list of dict, list of str)
+        New rows and columns; unchanged if the E-value is already there or there are
+        no full rows.
+    """
+    if _EVALUE in columns or not full_rows:
+        return rows, list(columns)
+    lookup = {}
+    for row in full_rows:
+        key = tuple(str(row.get(c) or "").strip() for c in _EVALUE_KEY)
+        lookup.setdefault(key, row.get(_EVALUE, ""))
+    out = []
+    for row in rows:
+        key = tuple(str(row.get(c) or "").strip() for c in _EVALUE_KEY)
+        out.append({**row, _EVALUE: lookup.get(key, "")})
+    return out, list(columns) + [_EVALUE]

@@ -27,7 +27,8 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn('src="circos.js"', html)
         self.assertIn("window.LV_DATA = ", html)
         self.assertIn("const D = window.LV_DATA;", html)            # circos.js is inlined
-        self.assertIn("Run overview: query genes linked to their predicted JASPAR motifs", html)
+        self.assertIn('<h2 class="lv-fig">Run Overview</h2>', html)
+        self.assertNotIn("Fig. 1", html)
         self.assertIn('id="lv-table"', html)
         self.assertIn('id="lv-side"', html)
 

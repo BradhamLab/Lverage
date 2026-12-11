@@ -31,6 +31,17 @@ DARK_THEME = {
     "textColor": "#E6EEEC",
 }
 
+# One font everywhere, the same system font stack as the circos plot (San Francisco on
+# macOS, Segoe UI on Windows), and one heading scale: page title, section, sub-section.
+FONT_STACK = ("-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica Neue, "
+              "Arial, sans-serif")
+TYPOGRAPHY = {
+    "theme.font": FONT_STACK,
+    "theme.headingFont": FONT_STACK,
+    "theme.headingFontSizes": ["2rem", "1.45rem", "1.15rem", "1rem", "0.95rem", "0.9rem"],
+    "theme.headingFontWeights": [700, 650, 600, 600, 600, 600],
+}
+
 # Sequence-logo base colours. Okabe-Ito is safe for the common kinds of colour blindness.
 COLOURBLIND_SAFE = {"A": "#009E73", "C": "#0072B2", "G": "#E69F00", "T": "#D55E00"}
 CLASSIC = dict(COLOURS)
@@ -202,7 +213,19 @@ def load_logo_bytes():
 
 STYLE_CSS = """
 [data-testid="stMainBlockContainer"] { padding: 3rem 1.25rem 1rem; max-width: none; }
-[data-testid="stMainBlockContainer"] h1 { padding: 0 0 0.25rem; font-size: 1.75rem; }
+[data-testid="stMainBlockContainer"] h1 { padding: 0 0 0.25rem; }
+[data-testid="stMainBlockContainer"] h2 { padding: 1rem 0 0.25rem; }
+[data-testid="stMainBlockContainer"] h3 { padding: 0.25rem 0 0.4rem; }
+/* Top bar: a band in the Lverage teal, with white text and bold control titles. */
+.st-key-lv-topbar { background: #2A6470; border-radius: 12px; padding: 14px 20px 16px;
+  margin-bottom: 0.5rem; }
+.st-key-lv-topbar h1, .st-key-lv-topbar [data-testid="stCaptionContainer"],
+.st-key-lv-topbar [data-testid="stCaptionContainer"] p { color: #FFFFFF; }
+.st-key-lv-topbar [data-testid="stCaptionContainer"] { opacity: 0.85; }
+.st-key-lv-topbar [data-testid="stWidgetLabel"] p, .st-key-lv-topbar .lv-label {
+  color: #FFFFFF; font-weight: 700; font-size: 0.95rem; }
+.lv-label { margin: 0 0 0.25rem; line-height: 1.6; }
+.st-key-lv-topbar [data-testid="stMarkdownContainer"]:has(.lv-label) { margin-bottom: -0.75rem; }
 .lv-footer { margin-top: 2rem; padding-top: 0.75rem; font-size: 0.8rem; line-height: 1.5;
   border-top: 1px solid color-mix(in srgb, currentColor 25%, transparent); }
 .lv-footer p { margin: 0 0 0.25rem 0; opacity: 0.8; }
@@ -222,8 +245,6 @@ STYLE_CSS = """
     opacity: 1; border-color: CanvasText; }
   .lv-footer a { color: LinkText; }
 }
-.lv-fig-title { margin: 0.25rem 0 0.15rem 0; font-weight: 600; letter-spacing: 0.01em; }
-.lv-fig-title .lv-fig-no { opacity: 0.7; font-weight: 500; margin-right: 0.6em; }
 .lv-fig svg { display: block; width: 100%; height: auto; }
 .lv-num { font-variant-numeric: tabular-nums; }
 .lv-ledger { overflow-x: auto; }

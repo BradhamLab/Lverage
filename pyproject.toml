@@ -22,7 +22,7 @@ lverage-gui = "lverage.gui.__main__:main"
 lverage-report = "lverage.gui.report:main"
 
 [project.optional-dependencies]
-gui = ["streamlit>=1.51"]
+gui = ["streamlit>=1.51", "xlsxwriter>=3.0"]
 docs = [
     "numpydoc>=1.10",
     "pydata-sphinx-theme>=0.16",

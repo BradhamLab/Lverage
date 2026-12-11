@@ -49,7 +49,7 @@ def table_state(at):
 
 
 def headings(at):
-    return [m.value for m in at.markdown if m.value.startswith("####")]
+    return [m.value for m in at.markdown if m.value.startswith("**")]
 
 
 @unittest.skipUnless(HAS_STREAMLIT, "streamlit not installed")
@@ -71,7 +71,7 @@ class AppTests(unittest.TestCase):
         at = self.run_app()
         self.assertEqual(len(at.exception), 0)
         self.assertEqual([t.label for t in at.tabs],
-                         ["Overview", "Results tables", "Errors", "Run info"])
+                         ["Overview", "Results Tables", "Errors", "Run Info"])
         self.assertTrue(any("5 of 5 rows" in m.value for m in at.tabs[1].markdown))
         self.assertTrue(any("Select a row" in i.value for i in at.info))
 
@@ -122,12 +122,12 @@ class AppTests(unittest.TestCase):
         self.select(at, 0)
         self.assertEqual(len(at.exception), 0)
         self.assertFalse(any("Select a row" in i.value for i in at.info))
-        self.assertTrue(any(h.startswith("#### MA0001\\.1 (GENE1)") for h in headings(at)))
+        self.assertTrue(any(h.startswith("**MA0001\\.1**") and "GENE1" in h for h in headings(at)))
         self.assertIn("<svg", self.logo_card(at))
         self.assertEqual(self.panel_heights(at), [400, 400])
         labels = [b.proto.label for b in at.get("download_button")]
-        self.assertEqual(labels, ["Download filtered table (CSV)", "Save motif",
-                                  "Save matrix (CSV)"])
+        self.assertEqual(labels, ["Download CSV", "Download Excel", "⬇ PNG", "⬇ SVG",
+                                  "Save matrix"])
 
     def test_table_is_cell_selection_only(self):
         at = self.run_app()
@@ -381,12 +381,19 @@ class AppTests(unittest.TestCase):
     def rename_button(self, at):
         return [b for b in at.button if b.label == "Rename"]
 
+    def rename(self, at):
+        """Click Rename, then confirm in the dialog."""
+        self.rename_button(at)[0].click().run()
+        confirm = [b for b in at.button if b.label == "Yes, Rename Folder"]
+        self.assertEqual(len(confirm), 1)
+        confirm[0].click().run()
+
     def test_rename_in_parent_mode(self):
         parent = self.make_parent()
         at = self.run_app(parent)
         self.assertEqual(self.rename_box(at).value, "lverage.20261130_1043")
         self.rename_box(at).set_value("Hox-final").run()
-        self.rename_button(at)[0].click().run()
+        self.rename(at)
         self.assertEqual(len(at.exception), 0)
         self.assertTrue((parent / "Hox-final").is_dir())
         self.assertFalse((parent / "lverage.20261130_1043").exists())
@@ -404,28 +411,47 @@ class AppTests(unittest.TestCase):
         shutil.copytree(FIXTURE, run)
         at = self.run_app(run)
         self.rename_box(at).set_value("renamed.run").run()
-        self.rename_button(at)[0].click().run()
+        self.rename(at)
         self.assertEqual(len(at.exception), 0)
         self.assertEqual(len(at.error), 0)
         self.assertTrue((Path(tmp) / "renamed.run").is_dir())
         self.assertFalse(run.exists())
         self.assertIn("renamed\\.run", at.title[0].value)
         self.assertEqual([t.label for t in at.tabs],
-                         ["Overview", "Results tables", "Errors", "Run info"])
+                         ["Overview", "Results Tables", "Errors", "Run Info"])
         self.assertTrue(any("5 of 5 rows" in m.value for m in at.tabs[1].markdown))
+
+    def test_cancelled_rename_changes_nothing(self):
+        parent = self.make_parent()
+        at = self.run_app(parent)
+        before = sorted(p.name for p in parent.iterdir())
+        self.rename_box(at).set_value("Hox-final").run()
+        self.rename_button(at)[0].click().run()
+        self.assertTrue(any("renames the run folder on disk" in w.value for w in at.warning))
+        [b for b in at.button if b.label == "Cancel"][0].click().run()
+        self.assertEqual(len(at.exception), 0)
+        self.assertEqual(sorted(p.name for p in parent.iterdir()), before)
+
+    def test_table_rows_are_labelled_not_a_column(self):
+        at = self.run_app()
+        frame = table_state(at).value
+        self.assertEqual(frame.index.name, "Row")
+        self.assertNotIn("Row", list(frame.columns))
+        self.assertEqual(list(frame.columns[:2]), ["Gene", "Motif Name"])
+        self.assertIn("BLAST E-value", list(frame.columns))
 
     def test_invalid_rename_shows_error_and_changes_nothing(self):
         parent = self.make_parent()
         at = self.run_app(parent)
         before = sorted(p.name for p in parent.iterdir())
         self.rename_box(at).set_value("bad/name").run()
-        self.rename_button(at)[0].click().run()
+        self.rename(at)
         self.assertEqual(len(at.exception), 0)
         self.assertEqual(len(at.error), 1)
         self.assertIn("invalid run name", at.error[0].value)
         self.assertEqual(sorted(p.name for p in parent.iterdir()), before)
         self.rename_box(at).set_value("lverage.20261129_0900").run()
-        self.rename_button(at)[0].click().run()
+        self.rename(at)
         self.assertEqual(len(at.error), 1)
         self.assertIn("already exists", at.error[0].value)
         self.assertEqual(sorted(p.name for p in parent.iterdir()), before)
@@ -497,7 +523,7 @@ class AppTests(unittest.TestCase):
     def test_logo_colour_choice(self):
         from lverage.gui.theme import CLASSIC, COLOURBLIND_SAFE
         at = self.run_app()
-        box = [b for b in at.selectbox if b.label == "Logo colours"][0]
+        box = [b for b in at.selectbox if b.label == "Logo Colours"][0]
         self.assertEqual(list(box.options), ["Colour-blind safe", "Classic"])
         self.assertEqual(box.value, "Colour-blind safe")
         self.select(at, 0)
@@ -505,7 +531,7 @@ class AppTests(unittest.TestCase):
             svg = self.logo_card(at, index)
             self.assertIn(COLOURBLIND_SAFE["A"], svg)
             self.assertNotIn(CLASSIC["A"], svg)
-        [b for b in at.selectbox if b.label == "Logo colours"][0].set_value("Classic").run()
+        [b for b in at.selectbox if b.label == "Logo Colours"][0].set_value("Classic").run()
         for index in (0, 1):
             svg = self.logo_card(at, index)
             self.assertIn(CLASSIC["A"], svg)
@@ -516,9 +542,13 @@ class AppTests(unittest.TestCase):
         self.assertEqual(len(at.exception), 0)
         self.assertEqual(at.tabs[0].label, "Overview")
         markdown = [m.value for m in at.tabs[0].markdown]
-        self.assertTrue(any("Fig. 1" in m for m in markdown))
-        self.assertTrue(any("Fig. 2" in m for m in markdown))
-        self.assertTrue(any("Fig. 3" in m for m in markdown))
+        headers = [h.value for h in at.tabs[0].header]
+        subheaders = [h.value for h in at.tabs[0].subheader]
+        self.assertIn("Summary Figures", headers)
+        for title in ("Motifs per Gene", "From Query to DBD Family to Motif",
+                      "BLAST Hits Reaching Each Stage, per Gene"):
+            self.assertIn(title, subheaders)
+        self.assertFalse(any("Fig." in m for m in markdown + headers + subheaders))
         wheel = [m for m in markdown if "Motifs per gene" in m and "<svg" in m][0]
         self.assertIn("motif rows", wheel)
         self.assertIn(">5</text>", wheel)
@@ -563,10 +593,10 @@ class AppTests(unittest.TestCase):
         at = self.run_with_pins([])
         self.assertEqual(len(at.exception), 0)
         markdown = [m.value for m in at.tabs[0].markdown]
-        self.assertIn("Run overview: query genes linked to their predicted JASPAR motifs", markdown[0])
+        self.assertEqual(at.tabs[0].header[0].value, "Run Overview")
         captions = " ".join(c.value for c in at.tabs[0].caption)
         self.assertIn("Click a gene, motif, group or ribbon", captions)
-        self.assertEqual(at.tabs[0].expander[0].label, "More summary figures")
+        self.assertEqual(at.tabs[0].expander[0].label, "Show Summary Figures")
 
     def test_circos_selection_filters_rows_and_shows_motif(self):
         at = self.run_with_pins(["q:GENE1"])
@@ -579,7 +609,7 @@ class AppTests(unittest.TestCase):
         at.session_state[table.key] = {"selection": {"rows": [], "columns": [],
                                                      "cells": [[1, "Gene"]]}}
         at.run()
-        self.assertTrue(any(m.value.startswith("#### MA0002\\.2 (GENE1)")
+        self.assertTrue(any(m.value.startswith("**MA0002\\.2") and "GENE1" in m.value
                             for m in at.tabs[0].markdown))
 
     def test_rows_selected_in_both_tables_do_not_clash(self):
@@ -593,8 +623,8 @@ class AppTests(unittest.TestCase):
         for tab in (0, 1):
             self.assertTrue([b for b in at.tabs[tab].selectbox if b.label == "Format"])
             labels = [b.proto.label for b in at.tabs[tab].get("download_button")]
-            self.assertIn("Save motif", labels)
-            self.assertIn("Save matrix (CSV)", labels)
+            self.assertIn("⬇ PNG", labels)
+            self.assertIn("Save matrix", labels)
 
     def test_circos_ribbon_selection(self):
         at = self.run_with_pins(["q:GENE2|R:Homeodomain"])
@@ -704,7 +734,7 @@ class AppTests(unittest.TestCase):
     def test_download_button_for_filtered_table(self):
         at = self.run_app()
         labels = [b.proto.label for b in at.tabs[1].get("download_button")]
-        self.assertEqual(labels, ["Download filtered table (CSV)"])
+        self.assertEqual(labels, ["Download CSV", "Download Excel"])
 
     def test_full_file_row_without_motif_shows_message(self):
         at = self.run_app()

@@ -1,0 +1,93 @@
+"""Tests for column order, the E-value lookup, logo images and the Excel export."""
+
+import io
+import unittest
+import zipfile
+from pathlib import Path
+
+from lverage.gui.bundle import LEADING_COLUMNS, load_bundle, ordered_columns, parse_pfm, with_evalues
+from lverage.gui.logo import circos_logo_png, circos_logo_svg_file
+
+FIXTURE = Path(__file__).parent / "fixtures" / "gui_bundle"
+PFM = '{"A":[10,0,0,5],"C":[0,10,0,5],"G":[0,0,10,0],"T":[0,0,0,0]}'
+
+try:
+    import xlsxwriter  # noqa: F401
+    HAS_XLSX = True
+except ImportError:
+    HAS_XLSX = False
+try:
+    import PIL  # noqa: F401
+    HAS_PIL = True
+except ImportError:
+    HAS_PIL = False
+
+
+class ColumnTests(unittest.TestCase):
+    def test_leading_columns_first_then_file_order(self):
+        bundle = load_bundle(FIXTURE)
+        out = ordered_columns(bundle.full_columns)
+        lead = [c for c in LEADING_COLUMNS if c in bundle.full_columns]
+        self.assertEqual(out[:len(lead)], lead)
+        self.assertEqual(out[:5], ["Gene", "Motif Name", "JASPAR Tool DBD Identity Ratio",
+                                   "Global Alignment Identity Percent", "BLAST E-value"])
+        self.assertEqual(sorted(out), sorted(bundle.full_columns))
+        rest = [c for c in bundle.full_columns if c not in lead]
+        self.assertEqual(out[len(lead):], rest)
+
+    def test_compact_rows_get_evalues_from_full_rows(self):
+        bundle = load_bundle(FIXTURE)
+        rows, columns = with_evalues(bundle.results, bundle.result_columns, bundle.full_rows)
+        self.assertIn("BLAST E-value", columns)
+        self.assertEqual(len(rows), len(bundle.results))
+        self.assertTrue(any(r["BLAST E-value"] for r in rows))
+        self.assertNotIn("BLAST E-value", bundle.results[0])       # input rows untouched
+        same = with_evalues(bundle.full_rows, bundle.full_columns, bundle.full_rows)
+        self.assertIs(same[0], bundle.full_rows)
+        self.assertEqual(with_evalues(bundle.results, bundle.result_columns, [])[1],
+                         list(bundle.result_columns))
+
+
+class LogoFileTests(unittest.TestCase):
+    def test_svg_file_has_size_and_background(self):
+        svg = circos_logo_svg_file(parse_pfm(PFM), background="#FFFFFF")
+        self.assertTrue(svg.startswith("<?xml"))
+        self.assertIn('width="144"', svg)
+        self.assertIn('fill="#FFFFFF"', svg)
+        self.assertNotIn('width="100%"', svg)
+
+    @unittest.skipUnless(HAS_PIL, "Pillow not installed")
+    def test_png_logo(self):
+        from PIL import Image
+        data = circos_logo_png(parse_pfm(PFM), column_width=30, height=90)
+        image = Image.open(io.BytesIO(data))
+        self.assertEqual(image.size, (120, 90))
+        self.assertEqual(image.getpixel((5, 2))[:3], (255, 255, 255))   # white background
+
+
+@unittest.skipUnless(HAS_XLSX and HAS_PIL, "xlsxwriter or Pillow not installed")
+class ExcelTests(unittest.TestCase):
+    def test_workbook_has_rows_and_one_picture_per_motif(self):
+        from lverage.gui.excel import rows_to_xlsx
+        bundle = load_bundle(FIXTURE)
+        rows = bundle.full_rows
+        indices = list(range(len(rows)))
+        data = rows_to_xlsx(rows, indices, ordered_columns(bundle.full_columns))
+        book = zipfile.ZipFile(io.BytesIO(data))
+        sheet = book.read("xl/worksheets/sheet1.xml").decode()
+        shared = book.read("xl/sharedStrings.xml").decode()
+        self.assertIn("Motif Logo", shared)
+        self.assertNotIn("Motif PFM JSON", shared)
+        self.assertIn(f'ref="A1:{chr(ord("A") + len(bundle.full_columns) - 1)}{len(rows) + 1}"',
+                      sheet)
+        # Identical logos are stored once, so count distinct matrices.
+        matrices = {r["Motif PFM JSON"] for r in rows if r.get("Motif Matrix ID")}
+        pictures = [n for n in book.namelist() if n.startswith("xl/media/")]
+        self.assertEqual(len(pictures), len(matrices))
+        drawing = book.read("xl/drawings/drawing1.xml").decode()
+        self.assertEqual(drawing.count("<xdr:pic>"),
+                         sum(1 for r in rows if r.get("Motif Matrix ID")))
+
+
+if __name__ == "__main__":
+    unittest.main()

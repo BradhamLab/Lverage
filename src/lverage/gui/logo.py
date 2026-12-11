@@ -133,3 +133,109 @@ def circos_logo_svg(pfm, *, colors=None, height=110):
                 f'fill="{fill}" data-base="{base}" data-bits="{bits:.3f}">{base}</text>')
     out.append("</svg>")
     return "".join(out)
+
+
+def circos_logo_svg_file(pfm, *, colors=None, column_width=36, height=120,
+                         background="#FFFFFF"):
+    """Return a standalone SVG file of a circos-style logo, for saving.
+
+    Parameters
+    ----------
+    pfm : Pfm
+        Matrix whose columns all have a positive total.
+    colors : mapping of str to str, optional
+        Fill colour for each of A, C, G and T; defaults to ``COLOURS``.
+    column_width, height : int, optional
+        Size of one position, and of the logo, in pixels.
+    background : str or None, optional
+        Background fill; ``None`` leaves it transparent.
+
+    Returns
+    -------
+    str
+        A complete SVG document.
+    """
+    inner = circos_logo_svg(pfm, colors=colors, height=height)
+    width = pfm.width * column_width
+    inner = inner.replace('width="100%"', f'width="{width}"', 1)
+    inner = inner.replace(' style="display:block"', "", 1)
+    if background:
+        cut = inner.index(">") + 1
+        inner = (inner[:cut] + f'<rect x="0" y="0" width="{pfm.width}" height="2" '
+                 f'fill="{background}"/>' + inner[cut:])
+    return '<?xml version="1.0" encoding="UTF-8"?>\n' + inner + "\n"
+
+
+# Bold sans-serif fonts tried, in order, for PNG logos; Pillow's own font is the fallback.
+_PNG_FONTS = ("Arial Bold.ttf", "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+              "arialbd.ttf", "DejaVuSans-Bold.ttf", "LiberationSans-Bold.ttf",
+              "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf")
+_GLYPHS = {}
+
+
+def _glyph(base, colour):
+    """Return a tightly cropped image of one letter in one colour (cached)."""
+    key = (base, colour)
+    if key not in _GLYPHS:
+        from PIL import Image, ImageDraw, ImageFont
+        font = None
+        for name in _PNG_FONTS:
+            try:
+                font = ImageFont.truetype(name, 240)
+                break
+            except OSError:
+                continue
+        if font is None:
+            font = ImageFont.load_default(240)
+        canvas = Image.new("RGBA", (320, 320), (0, 0, 0, 0))
+        ImageDraw.Draw(canvas).text((20, 0), base, font=font, fill=colour)
+        _GLYPHS[key] = canvas.crop(canvas.getbbox())
+    return _GLYPHS[key]
+
+
+def circos_logo_png(pfm, *, colors=None, column_width=36, height=120, background="#FFFFFF"):
+    """Render a circos-style logo as PNG bytes (needs Pillow, which Streamlit installs).
+
+    Letters are stacked by information content on a 0 to 2 bit scale, as in
+    ``circos_logo_svg``.
+
+    Parameters
+    ----------
+    pfm : Pfm
+        Matrix whose columns all have a positive total.
+    colors : mapping of str to str, optional
+        Fill colour for each of A, C, G and T; defaults to ``COLOURS``.
+    column_width, height : int, optional
+        Size of one position, and of the image, in pixels.
+    background : str or None, optional
+        Background fill; ``None`` makes it transparent.
+
+    Returns
+    -------
+    bytes
+        The PNG image.
+    """
+    import io
+    from PIL import Image
+    palette = COLOURS if colors is None else colors
+    probs = probabilities(pfm)
+    ic = information_content(pfm)
+    image = Image.new("RGBA", (pfm.width * column_width, height),
+                      background if background else (0, 0, 0, 0))
+    for i in range(pfm.width):
+        y = float(height)
+        for bits, base in sorted((probs[b][i] * ic[i], b) for b in BASES):
+            if bits < _CIRCOS_MIN_BITS:
+                continue
+            tall = bits / 2.0 * height
+            y -= tall
+            if tall < 1:
+                continue
+            glyph = _glyph(base, palette.get(base, COLOURS[base]))
+            box = (max(1, round(column_width * 0.92)), max(1, round(tall)))
+            letter = glyph.resize(box, Image.LANCZOS)
+            image.alpha_composite(letter, (round(i * column_width + column_width * 0.04),
+                                           round(y)))
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()

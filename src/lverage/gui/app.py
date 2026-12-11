@@ -9,11 +9,12 @@ import streamlit as st
 
 from lverage.gui.bundle import (
     BundleError, FULL_FILE, MATRIX_ID_COLUMN, PFM_COLUMN, filter_numeric, filter_rows,
-    find_runs, has_motif, load_bundle, md_text, numeric_extent, parse_pfm,
-    resolve_output_dir, rows_to_csv, selected_row_index)
+    find_runs, has_motif, load_bundle, md_text, numeric_extent, ordered_columns, parse_pfm,
+    resolve_output_dir, rows_to_csv, selected_row_index, with_evalues)
 from lverage.gui.circos import (
     circos_data, data_json, describe_pin, motif_classes, selection_indices)
-from lverage.gui.logo import circos_logo_svg
+from lverage.gui.excel import rows_to_xlsx
+from lverage.gui.logo import circos_logo_png, circos_logo_svg, circos_logo_svg_file
 from lverage.gui.motif_formats import (
     download_basename, motif_id_for, motif_name_for, to_jaspar, to_matrix_csv,
     to_meme, to_transfac)
@@ -24,7 +25,7 @@ from lverage.gui.overview_svg import (
     esc, flow_svg, inspector_html, ledger_html, top_motifs_html, wheel_svg)
 from lverage.gui.theme import (
     DEFAULT_LOGO_SCHEME, LOGO_CARD, LOGO_SCHEMES, chart_palette, logo_colours_for, footer_html, load_logo_bytes,
-    theme_options,
+    TYPOGRAPHY, theme_options,
     style_block)
 from lverage.run_naming import read_run_name, rename_block_reason, rename_run
 
@@ -39,12 +40,13 @@ RANGE_COLUMNS = ("Global Alignment Identity Percent", "BLAST Identity Percent",
                  "JASPAR Tool DBD Identity Ratio")
 EVALUE_COLUMN = "BLAST E-value"
 FORMATS = {"MEME": (to_meme, ".meme"), "JASPAR": (to_jaspar, ".jaspar"),
-           "TRANSFAC": (to_transfac, ".transfac")}
+           "TRANSFAC": (to_transfac, ".transfac"), "CSV (counts)": (None, ".csv")}
 FORMAT_STATE_KEY = "motif_format_choice"
 INDICES_STATE_KEY = "_results_indices"
 CIRCOS_INDICES_STATE_KEY = "_circos_indices"
 LOGO_SCHEME_STATE_KEY = "logo_colour_choice"
 RENAMED_STATE_KEY = "_renamed_runs"
+RENAME_DONE_STATE_KEY = "_rename_done"
 PENDING_RUN_STATE_KEY = "_pending_run_choice"
 TABLE_KEY_PREFIX = "results_table_"
 CIRCOS_HINT = ("Click a gene, motif, group or ribbon in the plot to lock it; its result rows "
@@ -115,14 +117,10 @@ def _columns_text(value):
 def _to_frame(rows, indices, columns):
     """Build the visible results table for the given row indices."""
     import pandas as pd
-    data = []
-    for i in indices:
-        record = {"Row": i + 1}
-        for c in columns:
-            if c != HIDDEN_COLUMN:
-                record[c] = rows[i].get(c, "")
-        data.append(record)
-    frame = pd.DataFrame(data, columns=["Row"] + [c for c in columns if c != HIDDEN_COLUMN])
+    shown = [c for c in ordered_columns(columns) if c != HIDDEN_COLUMN]
+    frame = pd.DataFrame([{c: rows[i].get(c, "") for c in shown} for i in indices],
+                         columns=shown,
+                         index=pd.Index([i + 1 for i in indices], name="Row"))
     for c in NUMERIC_COLUMNS:
         if c in frame.columns:
             frame[c] = pd.to_numeric(frame[c], errors="coerce")
@@ -144,8 +142,20 @@ def _logo_card(pfm, colours, label=""):
             + caption + "</div>")
 
 
+def _section(text, level=2):
+    """Show a section title: level 2 for page sections, 3 inside them (Title Case)."""
+    if level == 2:
+        st.header(text, anchor=False)
+    else:
+        st.subheader(text, anchor=False)
+
+
 def _motif_panel(rows, index, logo_colours=None, key_prefix="results"):
-    """Top panel: motif name, logo and the motif download. Returns the parsed PFM or None."""
+    """Top panel: the motif logo, as on the circos plot, with PNG and SVG saving.
+
+    Returns the parsed PFM, or None when the row has no usable motif.
+    """
+    _section("Motif Logo", 3)
     if index is None:
         st.info("Select a row to see its motif.")
         return None
@@ -161,36 +171,32 @@ def _motif_panel(rows, index, logo_colours=None, key_prefix="results"):
     except ValueError as error:
         st.error(md_text(error))
         return None
+    matrix_id = row.get(MATRIX_ID_COLUMN) or ""
+    name = row.get("Motif Name") or "Motif"
+    title = " ".join(dict.fromkeys(t for t in (matrix_id, name) if t))
     st.markdown(
-        f"#### {md_text(row.get('Motif Name') or 'Motif')} "
-        f"({md_text(row.get('Gene', ''))})\n\n"
-        f"<small>Species: {md_text(row.get('Ortholog Species') or 'unknown')} \\| "
-        f"DBD identity: {md_text(row.get('JASPAR Tool DBD Identity Ratio') or 'unknown')}"
+        f"**{md_text(title)}**\n\n"
+        f"<small>{md_text(row.get('Gene', ''))} · "
+        f"{md_text(row.get('Ortholog Species') or 'unknown species')} · "
+        f"DBD identity ratio {md_text(row.get('JASPAR Tool DBD Identity Ratio') or 'unknown')}"
         "</small>", unsafe_allow_html=True)
-    st.markdown(_logo_card(pfm, logo_colours,
-                           row.get(MATRIX_ID_COLUMN) or row.get("Motif Name") or ""),
-                unsafe_allow_html=True)
-    pick, save = st.columns([1, 1], vertical_alignment="bottom")
-    with pick:
-        choice = st.selectbox("Format", list(FORMATS),
-                              index=format_index(st.session_state.get(FORMAT_STATE_KEY)),
-                              key=f"{key_prefix}_motif_format")
-    st.session_state[FORMAT_STATE_KEY] = choice
-    writer, extension = FORMATS[choice]
-    try:
-        text = writer(pfm, motif_id_for(index, row), motif_name_for(row))
-    except ValueError as error:
-        st.error(md_text(error))
-        return pfm
-    with save:
-        st.download_button("Save motif", text,
-                           file_name=download_basename(index, row) + extension,
-                           mime="text/plain", key=f"{key_prefix}_save_motif")
+    st.markdown(_logo_card(pfm, logo_colours, matrix_id or name), unsafe_allow_html=True)
+    stem = "motif_logo_" + download_basename(index, row)
+    png, svg = st.columns(2)
+    with png:
+        st.download_button("⬇ PNG", lambda: circos_logo_png(pfm, colors=logo_colours),
+                           file_name=stem + ".png", mime="image/png",
+                           key=f"{key_prefix}_save_logo_png", width="stretch")
+    with svg:
+        st.download_button("⬇ SVG", circos_logo_svg_file(pfm, colors=logo_colours),
+                           file_name=stem + ".svg", mime="image/svg+xml",
+                           key=f"{key_prefix}_save_logo_svg", width="stretch")
     return pfm
 
 
 def _matrix_panel(rows, index, pfm, key_prefix="results"):
-    """Bottom panel: the counts matrix and its CSV download."""
+    """Bottom panel: the counts matrix, saved in a chosen motif format."""
+    _section("Motif Matrix", 3)
     if index is None:
         _placeholder("The motif matrix appears here once a row is selected.")
         return
@@ -199,17 +205,26 @@ def _matrix_panel(rows, index, pfm, key_prefix="results"):
         return
     row = rows[index]
     import pandas as pd
-    st.markdown("**Matrix (counts)**")
     st.dataframe(pd.DataFrame(pfm.counts, index=range(1, pfm.width + 1)).T,
                  width="stretch", height=MATRIX_TABLE_HEIGHT)
+    pick, save = st.columns([1, 1], vertical_alignment="bottom")
+    with pick:
+        choice = st.selectbox("Format", list(FORMATS),
+                              index=format_index(st.session_state.get(FORMAT_STATE_KEY)),
+                              key=f"{key_prefix}_motif_format")
+    st.session_state[FORMAT_STATE_KEY] = choice
+    writer, extension = FORMATS[choice]
     try:
-        text = to_matrix_csv(pfm)
+        text = (to_matrix_csv(pfm) if writer is None else
+                writer(pfm, motif_id_for(index, row), motif_name_for(row)))
     except ValueError as error:
         st.error(md_text(error))
         return
-    st.download_button("Save matrix (CSV)", text,
-                       file_name=download_basename(index, row) + ".csv", mime="text/csv",
-                       key=f"{key_prefix}_save_matrix")
+    with save:
+        st.download_button("Save matrix", text,
+                           file_name=download_basename(index, row) + extension,
+                           mime="text/csv" if writer is None else "text/plain",
+                           key=f"{key_prefix}_save_matrix", width="stretch")
 
 
 def _range_filters(rows):
@@ -265,6 +280,8 @@ def _results_tab(bundle, logo_colours, pins=()):
         st.caption(f"Showing {choice} only; the other results file is not in this run.")
     rows, columns, motif_column, stem = sources[choice]
     full = choice == FULL_CHOICE
+    if not full:
+        rows, columns = _compact_with_evalues(bundle)
     visible = [c for c in columns if c != HIDDEN_COLUMN]
     genes = sorted({r.get("Gene", "") for r in rows})
     first, second, third, fourth = st.columns(4, vertical_alignment="bottom")
@@ -288,16 +305,35 @@ def _results_tab(bundle, logo_colours, pins=()):
         ranges, extents, evalue_max, evalue_extent = _range_filters(rows)
         indices = filter_numeric(rows, indices, ranges, extents, max_column=EVALUE_COLUMN,
                                  max_value=evalue_max, max_extent=evalue_extent)
-    count, save = st.columns([3, 1], vertical_alignment="center")
+    count, save, excel = st.columns([4, 1, 1], vertical_alignment="center")
     with count:
         st.markdown(f'<span class="lv-num">{len(indices):,} of {len(rows):,} rows</span>',
                     unsafe_allow_html=True)
     with save:
-        st.download_button("Download filtered table (CSV)",
-                           rows_to_csv(rows, indices, columns),
-                           file_name=f"{stem}_filtered.csv", mime="text/csv")
+        st.download_button("Download CSV", rows_to_csv(rows, indices, ordered_columns(columns)),
+                           file_name=f"{stem}_filtered.csv", mime="text/csv",
+                           width="stretch")
+    with excel:
+        _excel_button(rows, indices, columns, logo_colours, f"{stem}_filtered.xlsx",
+                      "results_excel_" + digest)
     _table_with_panels(rows, columns, indices, (str(bundle.path), choice),
                        INDICES_STATE_KEY, logo_colours)
+
+
+def _compact_with_evalues(bundle):
+    """Return the compact rows and columns with the BLAST E-value from the full file."""
+    return with_evalues(bundle.results, bundle.result_columns, bundle.full_rows)
+
+
+def _excel_button(rows, indices, columns, logo_colours, file_name, key):
+    """Offer the rows as an Excel workbook with a motif logo picture in each row."""
+    chosen = list(indices)
+    st.download_button(
+        "Download Excel",
+        lambda: rows_to_xlsx(rows, chosen, ordered_columns(columns), logo_colours),
+        file_name=file_name,
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        key=key, width="stretch", help="Each row has its motif logo as a picture.")
 
 
 def _table_with_panels(rows, columns, indices, key_parts, state_key, logo_colours):
@@ -317,7 +353,8 @@ def _table_with_panels(rows, columns, indices, key_parts, state_key, logo_colour
     with left:
         event = st.dataframe(
             _to_frame(rows, indices, columns), on_select="rerun",
-            selection_mode="single-cell", hide_index=True,
+            selection_mode="single-cell", hide_index=False,
+            column_config={EVALUE_COLUMN: st.column_config.NumberColumn(format="%.2e")},
             width="stretch", height=TABLE_HEIGHT, key=key)
     selected = selected_row_index((), indices, event.selection.cells)
     with right:
@@ -362,12 +399,6 @@ def _theme_type():
     return value if value in ("light", "dark") else "light"
 
 
-def _fig_title(number, text):
-    """Show a figure title such as "Fig. 1  Motifs per gene"."""
-    st.markdown(f'<div class="lv-fig-title"><span class="lv-fig-no">Fig. {number}</span>'
-                f"{esc(text)}</div>", unsafe_allow_html=True)
-
-
 def _inspector(bundle, spokes, logo_colours, digest):
     """Gene picker under the wheel, with the chosen gene's logo and top motifs."""
     by_gene = {s.gene: s for s in spokes}
@@ -401,15 +432,14 @@ def _cached_circos(path, signature):
 
 def _circos_selection(bundle, pins, logo_colours, digest):
     """Show the result rows behind the items locked on the circos plot."""
-    st.markdown('<div class="lv-fig-title">Result rows for the circos selection</div>',
-                unsafe_allow_html=True)
+    _section("Circos Selection Rows")
     if not pins:
         st.caption(CIRCOS_HINT)
         return
     st.caption("Locked: " + "; ".join(md_text(describe_pin(p)) for p in pins))
     rows, columns = bundle.full_rows, bundle.full_columns
     matched = selection_indices(rows, pins)
-    first, second, third = st.columns([2, 3, 2], vertical_alignment="center")
+    first, second, third, fourth = st.columns([2, 3, 1, 1], vertical_alignment="center")
     with first:
         motif_only = st.checkbox("Only rows with a motif", value=True,
                                  key="circos_motif_only_" + digest)
@@ -421,9 +451,12 @@ def _circos_selection(bundle, pins, logo_colours, digest):
         st.markdown(f'<span class="lv-num">{len(indices):,} of {len(rows):,} rows</span>',
                     unsafe_allow_html=True)
     with third:
-        st.download_button("Download CSV", rows_to_csv(rows, indices, columns),
+        st.download_button("Download CSV", rows_to_csv(rows, indices, ordered_columns(columns)),
                            file_name="results_full_circos_selection.csv", mime="text/csv",
-                           key="circos_download_" + digest)
+                           key="circos_download_" + digest, width="stretch")
+    with fourth:
+        _excel_button(rows, indices, columns, logo_colours,
+                      "results_full_circos_selection.xlsx", "circos_excel_" + digest)
     _table_with_panels(rows, columns, indices, (str(bundle.path), "circos"),
                        CIRCOS_INDICES_STATE_KEY, logo_colours)
 
@@ -438,22 +471,25 @@ def _overview_tab(bundle, logo_colours, circos_logos=None):
     if data is None:
         if bundle.has_full or "results.csv" not in bundle.missing:
             st.info("The circos plot needs results_full.csv, which this run does not have.")
-        _summary_figures(bundle, logo_colours, first_figure=1)
+        _section("Summary Figures")
+        _summary_figures(bundle, logo_colours)
         return []
     from lverage.gui.circos_view import circos
     digest = hashlib.sha1(str(bundle.path).encode()).hexdigest()[:10]
-    _fig_title(1, "Run overview: query genes linked to their predicted JASPAR motifs")
+    _section("Run Overview")
     pins = circos(data, key="circos_" + digest, logo_colours=circos_logos, on_theme=_set_theme)
-    st.caption("Left: query genes grouped by species (inferred from the gene-name prefix). "
+    st.caption("Query genes linked to their predicted JASPAR motifs. "
+               "Left: query genes grouped by species (inferred from the gene-name prefix). "
                "Right: predicted JASPAR motifs grouped by motif class. Each ribbon links a "
                "gene to a motif through its best-supporting BLAST hit.")
     _circos_selection(bundle, pins, logo_colours, digest)
-    with st.expander("More summary figures", expanded=False):
-        _summary_figures(bundle, logo_colours, first_figure=2)
+    _section("Summary Figures")
+    with st.expander("Show Summary Figures", expanded=False):
+        _summary_figures(bundle, logo_colours)
     return pins
 
 
-def _summary_figures(bundle, logo_colours, first_figure):
+def _summary_figures(bundle, logo_colours):
     """Render the spoke wheel, the flow chart and the gene ledger."""
     if "results.csv" in bundle.missing:
         st.info("No results to show.")
@@ -465,7 +501,7 @@ def _summary_figures(bundle, logo_colours, first_figure):
     ledger = gene_ledger(bundle)
     left, right = st.columns([1, 1], vertical_alignment="center")
     with left:
-        _fig_title(first_figure, "Motifs per gene")
+        _section("Motifs per Gene", 3)
         st.markdown(wheel_svg(spokes, palette, total=total_motif_rows(bundle)),
                     unsafe_allow_html=True)
         caption = ("One spoke per gene, grouped by DBD family. Distance from the centre is "
@@ -479,14 +515,14 @@ def _summary_figures(bundle, logo_colours, first_figure):
         st.caption(caption)
         _inspector(bundle, spokes, logo_colours, digest)
     with right:
-        _fig_title(first_figure + 1, "From query to DBD family to motif")
+        _section("From Query to DBD Family to Motif", 3)
         st.markdown(flow_svg(flow, palette), unsafe_allow_html=True)
         if flow.fallback:
             st.caption("Band width = result rows (BLAST hit IDs unavailable for this run).")
         else:
             st.caption("Band width = distinct BLAST hits; a hit can feed more than one band.")
         st.divider()
-        _fig_title(first_figure + 2, "BLAST hits reaching each stage, per gene")
+        _section("BLAST Hits Reaching Each Stage, per Gene", 3)
         st.markdown(ledger_html(ledger, palette), unsafe_allow_html=True)
         st.caption("Counts are distinct BLAST hits per gene; the bars are scaled to the "
                    "gene's hit count.")
@@ -547,25 +583,47 @@ def _start_path():
     return path
 
 
+@st.dialog("Rename Run Folder?")
+def _confirm_rename(run_dir, new_name):
+    """Ask before renaming: the run's folder on disk is renamed too."""
+    old = Path(run_dir).name
+    st.warning(f"This renames the run folder on disk from **{md_text(old)}** to "
+               f"**{md_text(new_name)}**. Scripts, notes or links that use the old folder "
+               "path will stop working. Are you sure?")
+    yes, no = st.columns(2)
+    with no:
+        if st.button("Cancel", width="stretch", key="rename_cancel"):
+            st.rerun()
+    with yes:
+        if st.button("Yes, Rename Folder", type="primary", width="stretch",
+                     key="rename_confirm"):
+            try:
+                new_path = rename_run(run_dir, new_name)
+            except (ValueError, OSError) as error:
+                st.error(md_text(error))
+                return
+            if new_path != Path(run_dir):
+                st.session_state[RENAME_DONE_STATE_KEY] = (str(run_dir), str(new_path))
+            st.rerun()
+
+
 def _rename_section(run_dir, holder):
-    """Offer renaming in ``holder``; return the new path after a rename, else None."""
+    """Offer renaming in ``holder``; the confirmed rename is picked up by ``_page``."""
     with holder:
+        st.markdown('<p class="lv-label">Rename Run</p>', unsafe_allow_html=True)
         reason = rename_block_reason(run_dir)
         if reason is not None:
             st.caption(md_text(reason))
             return None
         digest = hashlib.sha1(str(run_dir).encode()).hexdigest()[:10]
-        with st.popover("Rename run", width="stretch"):
+        with st.popover("✎ Rename…", width="stretch"):
             new_name = st.text_input("New name", value=read_run_name(run_dir),
                                      key="rename_input_" + digest)
-            if not st.button("Rename", key="rename_button_" + digest):
-                return None
-            try:
-                new_path = rename_run(run_dir, new_name)
-            except (ValueError, OSError) as error:
-                st.error(md_text(error))
-                return None
-            return new_path if new_path != Path(run_dir) else None
+            clicked = st.button("Rename", key="rename_button_" + digest)
+        if clicked and new_name.strip() == Path(run_dir).name:
+            st.toast("That is already the run's folder name.")
+        elif clicked:   # a dialog cannot open from inside the popover
+            _confirm_rename(run_dir, new_name)
 
 
 def _run_labels(runs):
@@ -580,7 +638,8 @@ def _run_labels(runs):
 
 def _page():
     """Render everything above the footer: the top bar, then the tabs."""
-    brand, heading, run_col, colour_col, rename_col = st.columns(
+    top = st.container(key="lv-topbar")
+    brand, heading, run_col, colour_col, rename_col = top.columns(
         TOP_BAR_COLUMNS, vertical_alignment="center")
     with brand:
         _brand_logo()
@@ -589,6 +648,14 @@ def _page():
         st.info("Enter the path of an Lverage output folder.")
         return
     renamed = st.session_state.get(RENAMED_STATE_KEY, {})
+    done = st.session_state.pop(RENAME_DONE_STATE_KEY, None)
+    if done:   # a rename confirmed in the dialog: follow the run to its new folder
+        old, new = Path(done[0]), Path(done[1])
+        if old.parent.resolve() == Path(start).resolve():
+            st.session_state[PENDING_RUN_STATE_KEY] = new.name
+        else:
+            renamed = {**renamed, start: str(new)}
+            st.session_state[RENAMED_STATE_KEY] = renamed
     moved = renamed.get(start)
     if moved and not os.path.lexists(start) and Path(moved).is_dir():
         path = moved
@@ -610,13 +677,7 @@ def _page():
                                   format_func=lambda folder: labels.get(folder, folder))
         path = str(parent / chosen)
     if Path(path).is_dir():
-        new_path = _rename_section(path, rename_col)
-        if new_path is not None:
-            if parent is not None:
-                st.session_state[PENDING_RUN_STATE_KEY] = new_path.name
-            else:
-                st.session_state[RENAMED_STATE_KEY] = {**renamed, start: str(new_path)}
-            st.rerun()
+        _rename_section(path, rename_col)
     try:
         bundle = _cached_bundle(path, _signature(path) if Path(path).is_dir() else ())
     except BundleError as error:
@@ -645,14 +706,14 @@ def _page():
     with colour_col:
         schemes = list(LOGO_SCHEMES)
         remembered = st.session_state.get(LOGO_SCHEME_STATE_KEY, DEFAULT_LOGO_SCHEME)
-        scheme = st.selectbox("Logo colours", schemes,
+        scheme = st.selectbox("Logo Colours", schemes,
                               index=schemes.index(remembered) if remembered in schemes else 0)
         st.session_state[LOGO_SCHEME_STATE_KEY] = scheme
     logo_colours = logo_colours_for(scheme, _theme_type())
     circos_logos = {"light": logo_colours_for(scheme, "light"),
                     "dark": logo_colours_for(scheme, "dark")}
     tab_overview, tab_results, tab_errors, tab_info = st.tabs(
-        ["Overview", "Results tables", "Errors", "Run info"])
+        ["Overview", "Results Tables", "Errors", "Run Info"])
     with tab_overview:
         pins = _overview_tab(bundle, logo_colours, circos_logos)
     with tab_results:
@@ -666,10 +727,23 @@ def _page():
         _info_tab(bundle)
 
 
+def _apply_typography():
+    """Use the viewer's font and heading sizes (Streamlit config, so tables follow too)."""
+    from streamlit import config
+    changed = False
+    for name, value in TYPOGRAPHY.items():
+        if config.get_option(name) != value:
+            config.set_option(name, value)
+            changed = True
+    if changed:
+        st.rerun()
+
+
 def main():
     """Render the viewer."""
     st.set_page_config(layout="wide", page_title="Lverage results",
                        initial_sidebar_state="collapsed")
+    _apply_typography()
     st.markdown(style_block(), unsafe_allow_html=True)
     _page()
     st.markdown(footer_html(), unsafe_allow_html=True)
