@@ -3,6 +3,7 @@
 import argparse
 import csv
 from datetime import datetime, timezone
+import getpass
 import hashlib
 import importlib.metadata
 from io import StringIO
@@ -15,6 +16,8 @@ import sys
 import time
 
 from ._validation import require_integer, require_real
+from .run_naming import (
+    default_run_name, rename_run, validate_run_name, write_text_atomically)
 
 
 CACHE_ENV_VAR = "LVERAGE_CACHE_DIR"
@@ -90,8 +93,10 @@ def build_parser():
     parser = argparse.ArgumentParser(
         prog="lverage",
         description=(
-            "Run V2 on one nucleotide FASTA file per gene. --output-dir creates "
-            "results.csv, results_full.csv, errors.csv, orfs.fasta, and metadata.json."
+            "Run V2 on one nucleotide FASTA file per gene. The new run folder, made "
+            "with --output-dir DIR or --runs-dir PARENT [--run-name NAME], gets "
+            "results.csv, results_full.csv, errors.csv, orfs.fasta, and metadata.json, "
+            "plus lverage_report.html (an interactive overview; skip it with --no-report)."
         ),
         epilog=(
             "results.csv has ten columns ordered by gene and supporting evidence, "
@@ -111,7 +116,11 @@ def build_parser():
             "Without --blast-db, one BLAST database per species in --species-map is "
             "built from its NCBI RefSeq reference proteome and cached before any gene "
             "runs; run 'lverage build-blast-db --help' to fill the cache in advance "
-            "(for example on a login node with internet access)."
+            "(for example on a login node with internet access). "
+            "With --runs-dir the run folder is PARENT/NAME, where NAME is --run-name or "
+            "lverage.YYYYMMDD_HHMM; a name has 1-100 letters, digits, '.', '_' or '-' and "
+            "starts with a letter or digit. 'lverage rename-run RUN_DIR NEW_NAME' renames a "
+            "finished run; only the user who submitted it can."
         ),
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
@@ -122,7 +131,10 @@ def build_parser():
     parser.add_argument("--refresh-blast-db", action="store_true", help="rebuild the cached per-species BLAST databases even if valid ones exist")
     parser.add_argument("--species-map", required=True, metavar="JSON", help="JSON mapping species names to NCBI tax IDs")
     parser.add_argument("--pfam-db", required=True, metavar="DIR", help="local PfamScan database directory")
-    parser.add_argument("--output-dir", required=True, metavar="DIR", help="new directory for results.csv (10 columns), results_full.csv (19 columns, every row; results.csv keeps only rows with a motif), errors.csv, orfs.fasta, and metadata.json")
+    destination = parser.add_mutually_exclusive_group(required=True)
+    destination.add_argument("--output-dir", metavar="DIR", help="new directory for results.csv (10 columns), results_full.csv (19 columns, every row; results.csv keeps only rows with a motif), errors.csv, orfs.fasta, and metadata.json; its folder name is the run name")
+    destination.add_argument("--runs-dir", metavar="PARENT", help="existing parent folder; the run is created as PARENT/NAME (see --run-name)")
+    parser.add_argument("--run-name", metavar="NAME", default=None, help="name of the run folder, only with --runs-dir (letters, digits, '.', '_', '-'; at most 100 characters); default lverage.YYYYMMDD_HHMM in local time")
     parser.add_argument("--blastp", default="blastp", metavar="EXE", help="blastp executable name or path")
     parser.add_argument("--blastdbcmd", default="blastdbcmd", metavar="EXE", help="blastdbcmd executable name or path")
     parser.add_argument("--makeblastdb", default="makeblastdb", metavar="EXE", help="makeblastdb executable, used to build per-species databases")
@@ -137,6 +149,7 @@ def build_parser():
     parser.add_argument("--hmmscan", default="hmmscan", metavar="EXE", help="hmmscan executable name or path for local JASPAR inference")
     parser.add_argument("--hmmalign", default="hmmalign", metavar="EXE", help="hmmalign executable name or path for local JASPAR inference")
     parser.add_argument("--stop-after", choices=("alignment",), help="intentionally stop after domain alignment, without contacting JASPAR")
+    parser.add_argument("--no-report", action="store_true", help="do not write lverage_report.html (the interactive HTML overview) when the run finishes; lverage-report RUN_DIR can write it later")
     return parser
 
 
@@ -369,7 +382,9 @@ def _validate_inputs(args, warnings=None):
         raise InputValidationError("--valid-pfam values must not be empty")
     output_dir = Path(args.output_dir)
     if os.path.lexists(output_dir):
-        raise InputValidationError(f"output directory already exists: {output_dir}")
+        hint = (" (pass --run-name to choose a different name)"
+                if getattr(args, "run_name_defaulted", False) else "")
+        raise InputValidationError(f"output directory already exists: {output_dir}{hint}")
     if not output_dir.parent.is_dir():
         raise InputValidationError(f"output parent directory does not exist: {output_dir.parent}")
     _require_external_path(output_dir, "output directory")
@@ -473,6 +488,29 @@ def _build_pipeline(args, species_map, blast_databases=None):
 
 
 METADATA_SCHEMA_VERSION = 4
+
+
+def _submitted_by():
+    try:
+        return getpass.getuser()
+    except Exception:
+        return None
+
+
+def _resolve_run_dir(args):
+    """Set ``args.output_dir`` from ``--runs-dir``/``--run-name``, or validate them."""
+    if args.runs_dir is None:
+        if args.run_name is not None:
+            raise InputValidationError("--run-name can only be used with --runs-dir")
+        return
+    try:
+        name = validate_run_name(
+            args.run_name if args.run_name is not None else default_run_name())
+    except ValueError as error:
+        raise InputValidationError(str(error)) from error
+    args.run_name_defaulted = args.run_name is None
+    args.run_name = name
+    args.output_dir = str(Path(args.runs_dir) / name)
 
 
 def _timestamp():
@@ -764,13 +802,9 @@ class _Bundle:
             os.fsync(handle.fileno())
 
     def flush_metadata(self):
-        temporary = self.path / ".metadata.json.tmp"
-        with temporary.open("w", encoding="utf-8") as handle:
-            json.dump(self.metadata, handle, indent=2, ensure_ascii=False)
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, self.path / "metadata.json")
+        write_text_atomically(
+            self.path / "metadata.json",
+            json.dumps(self.metadata, indent=2, ensure_ascii=False) + "\n")
 
 
 def _blast_database_references(args, species_map, blast_databases):
@@ -803,6 +837,8 @@ def _metadata(args, inputs, species_path, species_map=None, blast_databases=None
     return {
         "schema_version": METADATA_SCHEMA_VERSION,
         "results_format": "compact-csv",
+        "run_name": Path(os.path.normpath(Path(args.output_dir).absolute())).name,
+        "submitted_by": _submitted_by(),
         "started_at": _timestamp(), "updated_at": _timestamp(), "finished_at": None,
         "completion": "in-progress", "current_gene": None, "current_stage": "preflight-complete",
         "summary": {"genes_total": len(inputs), "genes_completed": 0, "genes_failed": 0,
@@ -949,6 +985,39 @@ def build_blast_db_main(argv):
     return 0
 
 
+def build_rename_run_parser():
+    """Build the parser for ``lverage rename-run``."""
+    parser = argparse.ArgumentParser(
+        prog="lverage rename-run",
+        description=(
+            "Rename a finished run folder and record the new name (and a rename "
+            "history entry) in its metadata.json. Only the user who submitted the "
+            "run can rename it; a run still in progress cannot be renamed."
+        ),
+        epilog="Exit 0 prints the new path; 2 means the run could not be renamed.",
+    )
+    parser.add_argument("run_dir", metavar="RUN_DIR", help="the run folder to rename")
+    parser.add_argument("new_name", metavar="NEW_NAME", help="new run name: 1-100 letters, digits, '.', '_' or '-', starting with a letter or digit")
+    return parser
+
+
+def rename_run_main(argv):
+    """Rename a run folder; return the exit status."""
+    args = build_rename_run_parser().parse_args(argv)
+    try:
+        new_path = rename_run(args.run_dir, args.new_name)
+    except (ValueError, OSError) as error:
+        print(f"lverage: {error}", file=sys.stderr)
+        return 2
+    try:
+        from .gui.report import refresh_report
+        refresh_report(new_path)        # keep an existing report's title in step
+    except Exception:
+        pass
+    print(new_path)
+    return 0
+
+
 def _record_skipped_items(metadata, gene, pipeline):
     """Copy each item the pipeline skipped into metadata errors and stderr."""
     for failure in getattr(pipeline, "stage_failures", None) or []:
@@ -965,10 +1034,13 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv and argv[0] == "build-blast-db":
         return build_blast_db_main(argv[1:])
+    if argv and argv[0] == "rename-run":
+        return rename_run_main(argv[1:])
     parser = build_parser()
     args = parser.parse_args(argv)
     input_warnings = []
     try:
+        _resolve_run_dir(args)
         inputs, species_map, species_path = _validate_inputs(args, input_warnings)
         for warning in input_warnings:
             print(f"lverage: warning: {warning}", file=sys.stderr)
@@ -1118,7 +1190,33 @@ def main(argv=None):
     except Exception as finish_error:
         print(f"lverage: writing output failed: {_redact_error(finish_error)}", file=sys.stderr)
         return 1
+    if not args.no_report:
+        _write_report(output_dir)
     return 1 if failures else 0
+
+
+def _write_report(output_dir):
+    """Write the run's HTML report into its folder; a failure here never fails the run.
+
+    The report (``lverage_report.html``) is one self-contained page with the circos
+    overview, so a finished run can be opened in any browser.
+    """
+    try:
+        from .gui.report import DEFAULT_NAME, build_report
+        path = Path(output_dir) / DEFAULT_NAME
+        temporary = Path(output_dir) / ("." + DEFAULT_NAME + ".tmp")
+        temporary.write_text(build_report(output_dir), encoding="utf-8")
+        os.replace(temporary, path)
+    except Exception as error:
+        print(f"lverage: warning: the HTML report was not written: {_redact_error(error)} "
+              f"(try: lverage-report {output_dir})", file=sys.stderr)
+        try:
+            temporary.unlink()
+        except (NameError, OSError):
+            pass
+        return None
+    print(f"lverage: wrote {path}", file=sys.stderr)
+    return path
 
 
 if __name__ == "__main__":

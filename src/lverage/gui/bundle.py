@@ -6,11 +6,12 @@ import json
 import math
 from pathlib import Path
 
-from lverage.cli import ERROR_HEADERS, RESULT_HEADERS
+from lverage.cli import ERROR_HEADERS, FULL_RESULT_HEADERS, RESULT_HEADERS
 
 EXPECTED_FILES = ("results.csv", "errors.csv", "metadata.json")
-RUN_PREFIX = "lverage."
 PFM_COLUMN = "Motif PFM JSON"
+MATRIX_ID_COLUMN = "Motif Matrix ID"
+FULL_FILE = "results_full.csv"
 BASES = ("A", "C", "G", "T")
 
 
@@ -38,6 +39,11 @@ class Bundle:
         Rows of ``errors.csv`` in file order.
     error_columns : list of str
         Header of ``errors.csv``.
+    full_rows : list of dict
+        Rows of ``results_full.csv`` in file order; empty if that optional file
+        is absent.
+    full_columns : list of str
+        Header of ``results_full.csv``; empty if the file is absent.
     metadata : dict
         Parsed ``metadata.json``, empty if absent or invalid.
     missing : list of str
@@ -51,9 +57,16 @@ class Bundle:
     result_columns: list = field(default_factory=list)
     errors: list = field(default_factory=list)
     error_columns: list = field(default_factory=list)
+    full_rows: list = field(default_factory=list)
+    full_columns: list = field(default_factory=list)
     metadata: dict = field(default_factory=dict)
     missing: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
+
+    @property
+    def has_full(self):
+        """bool: Whether the optional ``results_full.csv`` was loaded."""
+        return bool(self.full_columns)
 
 
 @dataclass
@@ -97,26 +110,42 @@ def is_run_folder(path):
     -------
     bool
         ``True`` if ``path`` is a directory containing ``results.csv``,
-        ``errors.csv`` or ``metadata.json`` as a regular file.
+        ``errors.csv`` or ``metadata.json`` as a regular file; ``False`` if it
+        cannot be read.
     """
     path = Path(path)
-    return path.is_dir() and any((path / name).is_file() for name in EXPECTED_FILES)
+    try:
+        return path.is_dir() and any((path / name).is_file() for name in EXPECTED_FILES)
+    except OSError:
+        return False
+
+
+def _started_at(path):
+    """Return ``started_at`` from a run's metadata as a string, else ``""``."""
+    try:
+        value = json.loads((path / "metadata.json").read_text(encoding="utf-8-sig")).get(
+            "started_at")
+    except (OSError, ValueError, AttributeError):
+        return ""
+    return value if isinstance(value, str) else ""
 
 
 def find_runs(path):
-    """List the ``lverage.*`` run folders inside a parent folder.
+    """List the run folders inside a parent folder.
 
     Parameters
     ----------
     path : str or pathlib.Path
-        A folder that may hold run folders such as ``lverage.20261130_1043``.
+        A folder that may hold run folders with any names.
 
     Returns
     -------
     list of pathlib.Path
-        Direct subfolders whose name starts with ``lverage.`` and that hold an
-        expected file, sorted by name with the newest first. Empty if ``path``
-        is not a folder, is itself a run folder, or cannot be listed.
+        Direct subfolders that hold an expected file, newest first: sorted by
+        ``started_at`` in ``metadata.json``, then by folder name descending
+        (which is also the order for runs without metadata). Symbolic links
+        and unreadable subfolders are skipped. Empty if ``path`` is not a
+        folder, is itself a run folder, or cannot be listed.
     """
     path = Path(path)
     if not path.is_dir() or is_run_folder(path):
@@ -125,8 +154,8 @@ def find_runs(path):
         children = list(path.iterdir())
     except OSError:
         return []
-    runs = [c for c in children if c.name.startswith(RUN_PREFIX) and is_run_folder(c)]
-    return sorted(runs, key=lambda c: c.name, reverse=True)
+    runs = [c for c in children if not c.is_symlink() and is_run_folder(c)]
+    return sorted(runs, key=lambda c: (_started_at(c), c.name), reverse=True)
 
 
 def load_bundle(path):
@@ -140,7 +169,9 @@ def load_bundle(path):
     Returns
     -------
     Bundle
-        The parsed folder; absent files are listed in ``missing``.
+        The parsed folder; absent files are listed in ``missing``. The optional
+        ``results_full.csv`` is loaded when present and is never listed in
+        ``missing``.
 
     Raises
     ------
@@ -153,12 +184,15 @@ def load_bundle(path):
     if not is_run_folder(path):
         raise BundleError(
             f"No results.csv, errors.csv or metadata.json found in {path}, "
-            f"and no {RUN_PREFIX}* run folders were found in it")
+            "and no run folders were found in it")
     bundle = Bundle(path=path)
     bundle.missing = [n for n in EXPECTED_FILES if not (path / n).is_file()]
     if (path / "results.csv").is_file():
         bundle.result_columns, bundle.results = _read_csv(
             path / "results.csv", RESULT_HEADERS, "results.csv", bundle.warnings)
+    if (path / FULL_FILE).is_file():
+        bundle.full_columns, bundle.full_rows = _read_csv(
+            path / FULL_FILE, FULL_RESULT_HEADERS, FULL_FILE, bundle.warnings)
     if (path / "errors.csv").is_file():
         bundle.error_columns, bundle.errors = _read_csv(
             path / "errors.csv", ERROR_HEADERS, "errors.csv", bundle.warnings)
@@ -252,7 +286,29 @@ def has_motif(row):
     return bool((row.get(PFM_COLUMN) or "").strip())
 
 
-def filter_rows(rows, *, genes=None, column=None, text="", motif_only=False):
+def parse_number(value):
+    """Parse a table cell as a finite number.
+
+    Parameters
+    ----------
+    value : object
+        A cell value.
+
+    Returns
+    -------
+    float or None
+        The number, or ``None`` if the cell is blank, non-numeric, ``nan`` or
+        infinite.
+    """
+    try:
+        number = float(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def filter_rows(rows, *, genes=None, column=None, text="", motif_only=False,
+                motif_column=PFM_COLUMN):
     """Select rows by gene, text and motif presence.
 
     Parameters
@@ -267,6 +323,10 @@ def filter_rows(rows, *, genes=None, column=None, text="", motif_only=False):
         Case-insensitive substring to look for.
     motif_only : bool, optional
         Keep only rows that have a motif.
+    motif_column : str, optional
+        The column that must be non-blank for a row to count as having a motif:
+        ``Motif PFM JSON`` for ``results.csv``, ``Motif Matrix ID`` for
+        ``results_full.csv``.
 
     Returns
     -------
@@ -279,7 +339,7 @@ def filter_rows(rows, *, genes=None, column=None, text="", motif_only=False):
     for index, row in enumerate(rows):
         if genes is not None and row.get("Gene", "") not in genes:
             continue
-        if motif_only and not has_motif(row):
+        if motif_only and not (row.get(motif_column) or "").strip():
             continue
         if needle:
             if column is None:
@@ -290,6 +350,108 @@ def filter_rows(rows, *, genes=None, column=None, text="", motif_only=False):
                 continue
         kept.append(index)
     return kept
+
+
+def numeric_extent(rows, column):
+    """Return the smallest and largest numeric value in a column.
+
+    Parameters
+    ----------
+    rows : list of dict
+        Table rows.
+    column : str
+        Column name.
+
+    Returns
+    -------
+    tuple of float, or None
+        ``(minimum, maximum)`` over the cells that parse as numbers, or
+        ``None`` if there are none.
+    """
+    values = [v for v in (parse_number(r.get(column)) for r in rows) if v is not None]
+    return (min(values), max(values)) if values else None
+
+
+def _same(first, second):
+    return math.isclose(first, second, rel_tol=1e-9, abs_tol=1e-12)
+
+
+def filter_numeric(rows, indices, ranges=None, extents=None, *, max_column=None,
+                   max_value=None, max_extent=None):
+    """Narrow row indices by numeric ranges.
+
+    A column's filter only applies when it is narrower than the column's full
+    extent; rows with a blank or non-numeric cell in a narrowed column are
+    excluded, and rows are never excluded by a column left at its full extent.
+
+    Parameters
+    ----------
+    rows : list of dict
+        Table rows.
+    indices : sequence of int
+        Candidate indices into ``rows``.
+    ranges : dict of str to tuple, optional
+        Chosen ``(low, high)`` per column.
+    extents : dict of str to tuple, optional
+        Full ``(low, high)`` per column, as from ``numeric_extent``.
+    max_column : str, optional
+        A column limited only from above, such as the BLAST E-value.
+    max_value : float, optional
+        The chosen upper limit for ``max_column``.
+    max_extent : float, optional
+        The column's largest value; a limit at or above it is not narrowed.
+
+    Returns
+    -------
+    list of int
+        The kept indices, in order.
+    """
+    active = []
+    for column, (low, high) in (ranges or {}).items():
+        full = (extents or {}).get(column)
+        if full is None or (_same(low, full[0]) and _same(high, full[1])):
+            continue
+        active.append((column, low, high))
+    if (max_column is not None and max_value is not None and max_extent is not None
+            and not max_value >= max_extent):
+        active.append((max_column, float("-inf"), max_value))
+    kept = []
+    for index in indices:
+        row = rows[index]
+        for column, low, high in active:
+            value = parse_number(row.get(column))
+            if value is None or not low <= value <= high:
+                break
+        else:
+            kept.append(index)
+    return kept
+
+
+def rows_to_csv(rows, indices, columns):
+    """Serialise chosen rows as CSV text.
+
+    Parameters
+    ----------
+    rows : list of dict
+        Table rows.
+    indices : sequence of int
+        Indices into ``rows`` to write, in order.
+    columns : sequence of str
+        Header and column order.
+
+    Returns
+    -------
+    str
+        CSV with a header line, ``\\n`` line endings and every cell quoted as
+        needed.
+    """
+    import io
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow(columns)
+    for index in indices:
+        writer.writerow([rows[index].get(c, "") for c in columns])
+    return buffer.getvalue()
 
 
 def selected_row_index(selected_positions, filtered_indices, selected_cells=()):
@@ -378,3 +540,65 @@ def resolve_output_dir(argv, env):
     if args:
         return args[0]
     return env.get(ENV_VAR) or None
+
+
+# Columns shown first in the results tables, in this order; the rest follow in file order.
+LEADING_COLUMNS = (
+    "Gene", "Motif Name", "JASPAR Tool DBD Identity Ratio", "Ortholog Species",
+    "Hit Pfam Name", "Query Pfam Name", "Global Alignment Identity Percent",
+    "BLAST E-value")
+_EVALUE = "BLAST E-value"
+_EVALUE_KEY = ("Gene", "ORF ID", "BLAST Description", "Global Alignment Identity Percent",
+               "Motif Name")
+
+
+def ordered_columns(columns):
+    """Return ``columns`` with ``LEADING_COLUMNS`` first, the rest in their order.
+
+    Parameters
+    ----------
+    columns : sequence of str
+        Column names.
+
+    Returns
+    -------
+    list of str
+        The same names, reordered.
+    """
+    lead = [c for c in LEADING_COLUMNS if c in columns]
+    return lead + [c for c in columns if c not in lead]
+
+
+def with_evalues(rows, columns, full_rows):
+    """Add the BLAST E-value to compact result rows, looked up in the full rows.
+
+    ``results.csv`` has no E-value column; each compact row takes the value of the
+    first full row with the same gene, ORF, BLAST description, global identity and
+    motif name (blank if none matches).
+
+    Parameters
+    ----------
+    rows : list of dict
+        Compact result rows.
+    columns : sequence of str
+        Their columns.
+    full_rows : list of dict
+        Rows of ``results_full.csv``.
+
+    Returns
+    -------
+    tuple of (list of dict, list of str)
+        New rows and columns; unchanged if the E-value is already there or there are
+        no full rows.
+    """
+    if _EVALUE in columns or not full_rows:
+        return rows, list(columns)
+    lookup = {}
+    for row in full_rows:
+        key = tuple(str(row.get(c) or "").strip() for c in _EVALUE_KEY)
+        lookup.setdefault(key, row.get(_EVALUE, ""))
+    out = []
+    for row in rows:
+        key = tuple(str(row.get(c) or "").strip() for c in _EVALUE_KEY)
+        out.append({**row, _EVALUE: lookup.get(key, "")})
+    return out, list(columns) + [_EVALUE]

@@ -237,7 +237,32 @@ class LverageCliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual({p.name for p in destination.iterdir()},
                          {"results.csv", "results_full.csv", "errors.csv", "orfs.fasta",
-                          "metadata.json"})
+                          "metadata.json", "lverage_report.html"})
+        html = (destination / "lverage_report.html").read_text(encoding="utf-8")
+        self.assertTrue(html.startswith("<!DOCTYPE html>"))
+        self.assertIn("<title>bundle", html)                     # titled with the run folder
+
+    def test_no_report_flag_skips_the_html_report(self):
+        self.write_fasta("gene.fa")
+        pipeline = self.matched_pipeline(StubMotifDatabase([make_motif("MA0001.1", "Example")]))
+        with stub_identities(pipeline, return_value=0.9):
+            code, _ = self.run_cli(pipeline, *self.arguments("bundle", "--no-report"))
+        self.assertEqual(code, 0)
+        self.assertFalse((self.root / "bundle" / "lverage_report.html").exists())
+
+    def test_report_failure_warns_but_keeps_the_run_successful(self):
+        self.write_fasta("gene.fa")
+        pipeline = self.matched_pipeline(StubMotifDatabase([make_motif("MA0001.1", "Example")]))
+        with stub_identities(pipeline, return_value=0.9), \
+                patch("lverage.gui.report.build_report", side_effect=RuntimeError("boom")):
+            code, stderr = self.run_cli(pipeline, *self.arguments())
+        destination = self.root / "bundle"
+        self.assertEqual(code, 0)
+        self.assertIn("HTML report was not written", stderr)
+        self.assertIn("lverage-report", stderr)
+        self.assertFalse((destination / "lverage_report.html").exists())
+        self.assertEqual([p.name for p in destination.glob(".*.tmp")], [])
+        self.assertTrue((destination / "results.csv").exists())
         rows = self.read_rows(destination)
         self.assertEqual(list(rows[0]), [
             "Gene", "Ortholog Species", "BLAST Description", "Query Pfam Name",
@@ -764,6 +789,125 @@ class LverageCliTests(unittest.TestCase):
         self.input_dir.joinpath("valid.fa").unlink()
         with redirect_stderr(io.StringIO()):
             self.assertEqual(main(self.arguments("missing-input")), 2)
+
+    def runs_arguments(self, *extra):
+        return [
+            "--input-dir", str(self.input_dir),
+            "--blast-db", str(self.root / "blast"),
+            "--species-map", str(self.species_map),
+            "--pfam-db", str(self.pfam_dir),
+            *extra,
+        ]
+
+    def test_runs_dir_with_run_name_creates_named_folder(self):
+        self.write_fasta("alpha.fa")
+        runs = self.root / "runs"
+        runs.mkdir()
+        code, _ = self.run_cli(self.make_pipeline(), *self.runs_arguments(
+            "--runs-dir", str(runs), "--run-name", "HoxA13_test-2"))
+        self.assertEqual(code, 0)
+        metadata = json.loads((runs / "HoxA13_test-2" / "metadata.json").read_text())
+        self.assertEqual(metadata["run_name"], "HoxA13_test-2")
+        self.assertNotIn("rename_history", metadata)
+        self.assertIn("submitted_by", metadata)
+
+    def test_metadata_records_submitted_by(self):
+        self.write_fasta("alpha.fa")
+        with patch("lverage.cli.getpass.getuser", return_value="alice"):
+            code, _ = self.run_cli(self.make_pipeline(), *self.arguments())
+        self.assertEqual(code, 0)
+        metadata = json.loads((self.root / "bundle" / "metadata.json").read_text())
+        self.assertEqual(metadata["submitted_by"], "alice")
+        self.assertEqual(metadata["run_name"], "bundle")
+        self.assertEqual(metadata["schema_version"], 4)
+        with patch("lverage.cli.getpass.getuser", side_effect=OSError("no user")):
+            self.run_cli(self.make_pipeline(), *self.arguments("second"))
+        metadata = json.loads((self.root / "second" / "metadata.json").read_text())
+        self.assertIsNone(metadata["submitted_by"])
+
+    def test_runs_dir_alone_uses_timestamp_name(self):
+        from datetime import datetime
+        self.write_fasta("alpha.fa")
+        runs = self.root / "runs"
+        runs.mkdir()
+        with patch("lverage.run_naming.datetime") as clock:
+            clock.now.return_value = datetime(2026, 12, 1, 15, 30)
+            code, _ = self.run_cli(self.make_pipeline(),
+                                   *self.runs_arguments("--runs-dir", str(runs)))
+        self.assertEqual(code, 0)
+        self.assertEqual([p.name for p in runs.iterdir()], ["lverage.20261201_1530"])
+
+    def test_run_name_with_output_dir_and_bad_names_exit_two(self):
+        self.write_fasta("alpha.fa")
+        runs = self.root / "runs"
+        runs.mkdir()
+        cases = [
+            self.arguments("x", "--run-name", "abc"),
+            self.runs_arguments("--runs-dir", str(runs), "--run-name", "a b"),
+            self.runs_arguments("--runs-dir", str(runs), "--run-name", ".."),
+            self.runs_arguments("--runs-dir", str(self.root / "missing"), "--run-name", "ok"),
+        ]
+        for arguments in cases:
+            with self.subTest(arguments=arguments[-2:]):
+                stderr = io.StringIO()
+                with patch("lverage.cli._build_pipeline") as build, redirect_stderr(stderr):
+                    self.assertEqual(main(arguments), 2)
+                build.assert_not_called()
+                self.assertIn("lverage:", stderr.getvalue())
+        self.assertEqual(list(runs.iterdir()), [])
+
+    def test_runs_dir_existing_name_exits_two(self):
+        self.write_fasta("alpha.fa")
+        runs = self.root / "runs"
+        (runs / "taken").mkdir(parents=True)
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            code = main(self.runs_arguments("--runs-dir", str(runs), "--run-name", "taken"))
+        self.assertEqual(code, 2)
+        self.assertIn("already exists", stderr.getvalue())
+
+    def test_default_name_collision_hints_at_run_name(self):
+        from datetime import datetime
+        self.write_fasta("alpha.fa")
+        runs = self.root / "runs"
+        (runs / "lverage.20261201_1530").mkdir(parents=True)
+        stderr = io.StringIO()
+        with patch("lverage.run_naming.datetime") as clock, redirect_stderr(stderr):
+            clock.now.return_value = datetime(2026, 12, 1, 15, 30)
+            code = main(self.runs_arguments("--runs-dir", str(runs)))
+        self.assertEqual(code, 2)
+        self.assertIn("output directory already exists:", stderr.getvalue())
+        self.assertIn("(pass --run-name to choose a different name)", stderr.getvalue())
+
+    def test_output_dir_and_runs_dir_are_exclusive_and_one_is_required(self):
+        base = self.runs_arguments()
+        for extra in (["--output-dir", "a", "--runs-dir", "b"], []):
+            with self.subTest(extra=extra):
+                with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as ctx:
+                    main(base + extra)
+                self.assertEqual(ctx.exception.code, 2)
+
+    def test_rename_run_subcommand(self):
+        run = self.root / "old-name"
+        run.mkdir()
+        (run / "metadata.json").write_text(
+            json.dumps({"completion": "completed", "submitted_by": "alice"}))
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch("lverage.run_naming.getpass.getuser", return_value="bob"), \
+                redirect_stdout(stdout), redirect_stderr(stderr):
+            self.assertEqual(main(["rename-run", str(run), "new-name"]), 2)
+        self.assertIn("lverage: only alice (who submitted this run) can rename it",
+                      stderr.getvalue())
+        self.assertTrue(run.exists())
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch("lverage.run_naming.getpass.getuser", return_value="alice"), \
+                redirect_stdout(stdout), redirect_stderr(stderr):
+            self.assertEqual(main(["rename-run", str(run), "new-name"]), 0)
+        self.assertEqual(stdout.getvalue().strip(), str(self.root / "new-name"))
+        self.assertEqual(stderr.getvalue(), "")
+        self.assertTrue((self.root / "new-name").is_dir())
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(main(["rename-run", str(self.root / "new-name"), "bad name"]), 2)
 
     def test_is_complete_requires_a_non_blank_motif_id(self):
         for value in ("", "  ", None):

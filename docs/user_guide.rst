@@ -94,7 +94,8 @@ combined BLAST database you built yourself:
          --stop-after alignment
 
 Required options are ``--input-dir``, ``--species-map``, ``--pfam-db``, and
-``--output-dir``. ``--blast-db PREFIX`` selects a single combined BLAST
+one of ``--output-dir`` or ``--runs-dir`` (see `Naming and renaming runs`_).
+``--blast-db PREFIX`` selects a single combined BLAST
 database; without it Lverage uses one cached database per species (see
 `Local BLAST databases`_). The output directory must be new. It
 contains five files: ``results.csv`` contains the compact scientific
@@ -523,6 +524,96 @@ module: NaN, infinity, out-of-range values and wrong types (including
 ``True``/``False`` and floats where an integer is required) are rejected with
 an error that names the parameter and the rejected value. In the Python API
 every such value raises ``ValueError``.
+
+Naming and renaming runs
+------------------------
+
+``--output-dir DIR`` makes ``DIR`` itself the run folder, and the run name is
+the folder's name. Alternatively, ``--runs-dir PARENT`` (which cannot be
+combined with ``--output-dir``) creates the run as ``PARENT/NAME``:
+
+.. code-block:: console
+
+      lverage ... --runs-dir /path/outside/repository/runs --run-name HoxA13_test-2
+
+``--run-name`` is only valid with ``--runs-dir``. A name has 1 to 100
+characters, starts with a letter or digit, and then contains only letters,
+digits, ``.``, ``_`` and ``-`` (no spaces or slashes). When it is omitted, the
+name is ``lverage.YYYYMMDD_HHMM`` in local time. The parent folder must exist,
+the run folder must not, and it must be outside the repository. A bad name is a
+preflight failure with exit code 2. Concurrent jobs, such as array jobs,
+should each pass ``--run-name``, because two jobs that start in the same minute
+would otherwise choose the same default name.
+
+``metadata.json`` records ``run_name`` and ``submitted_by`` (the operating
+system user who started the run, or ``null`` if it cannot be determined).
+
+``lverage rename-run RUN_DIR NEW_NAME`` renames a finished run folder. It
+updates ``run_name`` in ``metadata.json``, appends an entry to
+``rename_history`` (``from``, ``to``, ``at`` and ``by``), and then renames the
+folder; if the folder cannot be renamed, ``metadata.json`` is restored. It
+prints the new path and exits 0, or prints ``lverage: <message>`` and exits 2.
+A run that is still ``in-progress``, a target name that already exists, and a
+folder without ``metadata.json`` are refused. Only the user who submitted the
+run can rename it: the current user must equal ``submitted_by``; for older runs
+without that field, the owner of the run folder is used. This check prevents
+accidental renames of other people's runs; it is not a security boundary,
+because anyone with write access to the folder can still move it. A symbolic
+link to a run folder is refused; rename the real folder.
+
+Viewing results (GUI)
+---------------------
+
+``lverage-gui RUN_OR_PARENT_DIR`` opens a read-only viewer; it needs the ``gui``
+extra (``pip install -e '.[gui]'``). The folder may be one run or a parent
+folder holding runs, which adds a "Run" picker. The viewer has four tabs.
+
+**Overview** is the first screen. It draws three figures from ``results.csv`` and
+the optional ``results_full.csv``:
+
+* *Fig. 1, motifs per gene.* A spoke wheel with one spoke per input gene, in the
+  order of ``references.input_files`` in ``metadata.json``, grouped by DBD family
+  (the gene's distinct query Pfam names joined with `` + ``, or "No DBD found").
+  Each dot is one distinct motif, identified by its Motif Matrix ID (or by Motif
+  Name if the full file is unavailable or does not line up with ``results.csv``).
+  Distance from the centre is the best JASPAR Tool DBD Identity Ratio (0.4 at the
+  inner circle, 1.0 at the outer ring; lower values are drawn on the inner circle)
+  and dot area is the number of ``results.csv`` rows. A dashed stub marks a gene
+  with no motif. The centre shows the total number of rows in ``results.csv``. A gene
+  picker under the wheel shows that gene's top motif logo and its top five motifs.
+* *Fig. 2, flow chart.* Bands run from query species (or gene) to DBD family to
+  motif. The ten motifs with the most rows get their own node; the rest are
+  grouped as "other motifs". Band width is the number of distinct BLAST hits (distinct
+  gene and BLAST Hit ID pairs) on that band; one hit can feed more than one band,
+  for example a hit with two query domains, so node totals need not balance. If
+  ``results_full.csv`` is missing, has no BLAST Hit ID column or does not line up
+  with ``results.csv``, band width is the number of result rows instead, and the
+  caption says so.
+* *Fig. 3, ledger.* One row per gene with the distinct BLAST hits that reach each
+  stage: found (Hits), with a Hit Pfam domain (DBD), at or above the run's identity
+  threshold (``settings.identity_threshold_ratio``, shown as for example ``≥70%``),
+  and with a motif (Motif), plus the number of ``results.csv`` rows. Small bars show the
+  four counts scaled to the gene's hits. Without ``results_full.csv`` only the row
+  counts are shown.
+
+The query species is inferred from the gene-name prefix: ``fly_``, ``frog_`` and
+``mouse_`` (case-insensitive); any other name is treated as human. If no gene has
+one of these prefixes, the figures show no species colours or legend and the flow
+chart starts from the gene.
+
+**Results tables** shows the rows of either file: a toggle chooses "Compact
+(results.csv)" or "Full (results_full.csv)" and appears only if both exist. The
+filters work on the file shown: gene, search column and text, and "Only rows with
+a motif" (a non-blank Motif Matrix ID in the full file). For the full file there are
+also ranges for Global Alignment Identity Percent, BLAST Identity Percent and
+JASPAR Tool DBD Identity Ratio, and a maximum BLAST E-value. A row with a blank value
+is excluded by a range only once that range is narrowed from its full extent. The
+count above the table reads "N of M rows", and "Download filtered table (CSV)" saves
+exactly the filtered rows with every column of the file, including the matrix.
+Click a cell to see the motif logo and matrix and to download them.
+
+**Errors** shows ``errors.csv`` with gene and text filters, and **Run info** shows
+the completion status, gene counts, settings and the raw ``metadata.json``.
 
 FASTA format
 ------------
