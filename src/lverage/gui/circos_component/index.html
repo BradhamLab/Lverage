@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lverage circos</title>
+<style>
+  :root {
+    color-scheme: light;
+    --bg: #ffffff; --ink: #191919; --ink2: #666666; --grid: #e6e6e6; --panel: #f7f7f7;
+    /* organism slots: Okabe-Ito colour-blind-safe set, validated against the surface (see README note in the qmd) */
+    --o0: #0072B2; --o1: #CC79A7; --o2: #E69F00; --o3: #009E73; --o4: #D55E00; --o5: #56B4E9; --o6: #6e6e6e; --o7: #222222;
+    --grp: #8c8c8c; --leafR: #b5b5b5;
+    --t-exact: #0072B2; --t-dimer: #009E73; --t-other: #D55E00;
+    --lg-bg: #ffffff; --lg-ink: #555555; --lg-btn: #f3f3f3; --lg-btn-ink: #222222; --lg-line: #cccccc;
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #191919; --ink: #ffffff; --ink2: #d0d0d0; --grid: #4d4d4d; --panel: #262626;
+    --o0: #4AA3E3; --o1: #CC79A7; --o2: #CF8800; --o3: #00A37A; --o4: #E0702A; --o5: #8E8CD8; --o6: #a0a0a0; --o7: #dddddd;
+    --grp: #8a8a8a; --leafR: #5c5c5c;
+    --t-exact: #4AA3E3; --t-dimer: #00A37A; --t-other: #E0702A;
+    --lg-bg: #0c0c0c; --lg-ink: #d0d0d0; --lg-btn: #2a2a2a; --lg-btn-ink: #f0f0f0; --lg-line: #555555;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: transparent; color: var(--ink);
+         font: 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  header { padding: 14px 20px 6px; display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: baseline; }
+  h1 { font-size: 18px; margin: 0; }
+  .sub { color: var(--ink2); margin: 0; font-size: 13px; flex: 1 1 380px; }
+  .bar { display: flex; gap: 8px 10px; align-items: center; flex-wrap: wrap; width: 100%; justify-content: flex-end; }
+  button, select { font: inherit; font-size: 13px; padding: 5px 11px; border: 1px solid var(--grid); border-radius: 6px;
+           background: var(--panel); color: var(--ink); cursor: pointer; }
+  select { padding: 5px 8px; }
+  button:hover, select:hover { border-color: var(--ink2); }
+  .seg { display: inline-flex; border: 1px solid var(--grid); border-radius: 6px; overflow: hidden; }
+  .seg button { border: 0; border-radius: 0; background: var(--panel); }
+  .seg button.on { background: var(--ink); color: var(--bg); }
+  .legend { display: flex; gap: 6px 14px; flex-wrap: wrap; font-size: 13px; flex: 1 1 0; min-width: 0; padding-top: 2px; }
+  .legrow { display: flex; align-items: center; gap: 12px; width: 100%; padding: 0 4px 6px; }
+  #snap { flex: none; }
+  #logoBg { margin-left: 4px; }
+  #logoBar { position: sticky; top: -14px; z-index: 3; background: var(--panel); margin: -14px -16px 8px; padding: 8px 16px; border-bottom: 1px solid var(--grid); font-size: 13px; color: var(--ink2); }
+  .legrow .seg[aria-label="History"] { margin-left: auto; }
+  header { align-items: center; }
+  .fixed { display: flex; gap: 12px; align-items: center; flex: 0 0 auto; }
+  .bar { flex: 1 1 auto; width: auto !important; }
+  .grads i { display: block; border-radius: 4px; }
+  .ctl { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink2); }
+  .ctl label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+  .grads { display: inline-flex; flex-direction: column; gap: 2px; }
+  .grads i { display: block; width: 90px; height: 5px; border-radius: 3px; }
+  .gl { font-variant-numeric: tabular-nums; }
+  main { display: flex; gap: 8px; padding: 0 12px 16px; align-items: flex-start; }
+  .col { flex: 1 1 auto; min-width: 0; }
+  #stage { position: relative; }
+  svg { width: 100%; height: auto; max-height: 820px; display: block; cursor: grab; touch-action: none; user-select: none; }
+  svg.dragging { cursor: grabbing; }
+  .zoomctl { position: absolute; left: 6px; top: 6px; display: flex; flex-direction: column; gap: 4px; z-index: 4; }
+  .zoomctl button { width: 34px; height: 34px; padding: 0; font-size: 18px; line-height: 1; }
+  #panel { flex: 0 0 420px; background: var(--panel); border-radius: 10px; padding: 14px 16px;
+           max-height: 820px; overflow: auto; font-size: 13px; }
+  #panel h2 { font-size: 16px; margin: 0 0 2px; }
+  #panel .meta { color: var(--ink2); margin-bottom: 10px; }
+  #panel h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--ink2); margin: 14px 0 6px; }
+  #panel hr { border: 0; border-top: 1px solid var(--grid); margin: 14px 0; }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 4px; }
+  .chip { border: 1px solid var(--grid); border-radius: 6px; padding: 3px 8px; font-size: 12px; background: var(--bg); }
+  .chip b { font-weight: 600; }
+  .row { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; align-items: center; padding: 4px 0;
+         border-bottom: 1px solid var(--grid); }
+  .row .nm { font-weight: 500; overflow-wrap: anywhere; }
+  .row .sc { color: var(--ink); font-variant-numeric: tabular-nums; font-weight: 600; }
+  .row .det { grid-column: 1 / 3; color: var(--ink); font-size: 13px; }
+  .row { padding: 7px 0 7px 8px; border-left: 4px solid var(--oc, transparent); margin-bottom: 2px; }
+  .row .nm { font-size: 14px; }
+  .ids { grid-column: 1 / 3; display: flex; flex-wrap: wrap; gap: 4px 6px; margin-top: 2px; }
+  .ids span { font-size: 12px; background: var(--bg); border: 1px solid var(--grid); border-radius: 5px; padding: 1px 7px; color: var(--ink); white-space: nowrap; }
+  .ids b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+  .hitn { grid-column: 1 / 3; font-size: 13px; color: var(--ink); margin-top: 2px; }
+  .ttl { padding: 6px 10px; border-radius: 6px; border-left: 5px solid var(--oc); background: color-mix(in srgb, var(--oc) 20%, transparent); margin: 0 0 6px !important; }
+  #panel h3.ttl { font-size: 13px; color: var(--ink); text-transform: none; letter-spacing: 0; margin: 14px 0 6px !important; }
+  .bar2 { grid-column: 1 / 3; height: 6px; background: var(--grid); border-radius: 2px; overflow: hidden; }
+  .bar2 i { display: block; height: 100%; background: var(--oc, var(--ink2)); }
+  .tag { font-size: 11px; padding: 0 6px; border-radius: 9px; margin-left: 6px; border: 1px solid var(--grid);
+         color: var(--ink2); white-space: nowrap; }
+  .tag.exact { border-color: var(--t-exact); color: var(--t-exact); } .tag.dimer { border-color: var(--t-dimer); color: var(--t-dimer); }
+  .tag.other { border-color: var(--t-other); color: var(--t-other); }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; }
+  .hint { color: var(--ink2); }
+  .hint li { margin: 4px 0; }
+  .x { float: right; font-size: 12px; padding: 1px 7px; }
+  #tip { position: absolute; pointer-events: none; background: var(--ink); color: var(--bg); padding: 5px 9px;
+         border-radius: 6px; font-size: 12px; max-width: 300px; opacity: 0; transition: opacity .12s; z-index: 5; }
+  .node, .bracket, .ribbon { cursor: pointer; }
+  text { fill: var(--ink); font-family: inherit; }
+  .lab { font-size: 11.5px; cursor: pointer; stroke: transparent; stroke-width: 8px; stroke-linejoin: round; }
+  .glab { font-size: 18px; font-weight: 700; }
+  .brk-label { font-size: 17px; font-weight: 700; cursor: pointer; }
+  .sp { font-style: italic; }
+  .brk-label.sp { font-weight: 600; }
+  .seg button:disabled { opacity: .4; cursor: default; }
+  .pop { position: relative; display: inline-block; }
+  #spMenu { position: absolute; left: 0; top: calc(100% + 4px); z-index: 20; min-width: 270px; background: var(--panel);
+            border: 1px solid var(--grid); border-radius: 8px; padding: 8px 10px; box-shadow: 0 6px 24px rgba(0,0,0,.22); text-align: left; }
+  #spMenu[hidden] { display: none; }
+  #spMenu label { display: flex; align-items: center; gap: 8px; padding: 4px 2px; cursor: pointer; font-size: 14px; }
+  #spMenu label.off { opacity: .45; cursor: not-allowed; }
+  #spMenu .sw, .legend .sw { width: 11px; height: 11px; border-radius: 3px; flex: none; }
+  #spMenu small { display: block; color: var(--ink2); margin-top: 6px; font-size: 12px; }
+  .legend span { display: inline-flex; align-items: center; gap: 5px; }
+  .logo { grid-column: 1 / 3; display: flex; align-items: center; gap: 8px; margin: 6px 0 2px; padding: 8px 10px; background: var(--lg-bg); border: 1px solid var(--grid); border-radius: 8px; cursor: zoom-in; color: var(--lg-ink); }
+  .logo svg { height: 44px; width: 190px; flex: none; max-height: none; cursor: zoom-in; }
+  .logo.grp { align-items: flex-start; gap: 6px 14px; cursor: default; }
+  .lg1 { display: flex; flex-direction: column; gap: 3px; cursor: zoom-in; }
+  .lg1 svg { width: 150px; height: 38px; }
+  .lid2 { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--lg-ink); }
+  .lid2 .sv { margin-left: 0; }
+  .more { font-size: 12px; padding: 3px 9px; align-self: center; background: var(--lg-btn); color: var(--lg-btn-ink); border: 1px solid var(--lg-line); border-radius: 6px; cursor: pointer; }
+  .lcap { flex: 0 0 100%; font-size: 12px; color: var(--lg-ink); margin-bottom: -2px; }
+  .logo { flex-wrap: wrap; }
+  .logo .sv { margin-left: auto; display: flex; gap: 4px; flex: none; }
+  .logo button, .mm button { font-size: 11px; padding: 2px 7px; background: var(--lg-btn); color: var(--lg-btn-ink); border: 1px solid var(--lg-line); border-radius: 5px; cursor: pointer; }
+  .logo button:hover, .mm button:hover { filter: brightness(1.2); }
+  .logo span.lid { font-size: 12px; color: var(--lg-ink); white-space: nowrap; line-height: 1.3; }
+  .tipLogo { display: block; margin-top: 4px; background: var(--lg-bg); border-radius: 3px; padding: 2px 3px; }
+  .tipLogo svg { display: block; max-height: none; cursor: default; }
+  .modal { position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 50; display: flex; align-items: center; justify-content: center; padding: 16px; }
+  .modal[hidden] { display: none; }
+  .card { background: var(--bg); color: var(--ink); border: 1px solid var(--grid); border-radius: 12px; padding: 16px 18px;
+          max-width: min(920px, 96vw); max-height: 92vh; overflow: auto; box-shadow: 0 10px 40px rgba(0,0,0,.4); }
+  .card h2 { margin: 0 0 2px; font-size: 18px; }
+  .card .row2 { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin: 10px 0 0; }
+  .card img { max-width: 100%; height: auto; border: 1px solid var(--grid); border-radius: 6px; display: block; background: var(--bg); }
+  .mm { padding: 8px 0; border-top: 1px solid var(--grid); }
+  .mm.used { background: color-mix(in srgb, var(--ink) 6%, transparent); }
+  .mm .wb { background: var(--lg-bg); border: 1px solid var(--grid); border-radius: 8px; padding: 12px 14px; max-width: 560px; margin-top: 6px; }
+  .mm svg { width: 100%; height: 110px; max-height: none; cursor: default; display: block; }
+  .mm .acts { display: flex; gap: 6px; align-items: center; margin-top: 6px; font-size: 12px; color: var(--lg-ink); }
+  .mm a { color: var(--ink2); }
+  .val { font-size: 10px; font-weight: 600; pointer-events: none; paint-order: stroke; stroke: var(--bg); stroke-width: 3px; stroke-linejoin: round; }
+</style>
+</head>
+<body>
+<header>
+  <div class="fixed">
+    <div class="pop" id="spWrap"><button id="spBtn" aria-haspopup="true" aria-expanded="false" title="Choose which species are drawn (at most 6)"></button><div id="spMenu" hidden></div></div>
+    <label class="ctl" title="Show queries that produced no motif as hollow arcs"><input type="checkbox" id="showFailed"> <span id="failedTxt">show failed runs</span></label>
+  </div>
+  <div class="bar">
+    <div class="ctl" title="Ribbon colour and the % labels use this value">
+      <span>% identity:</span>
+      <select id="metric"></select>
+      <span id="gLo" class="gl"></span><span class="grads" id="grads" aria-hidden="true"></span><span id="gHi" class="gl"></span>
+      <select id="colorBy" title="What ribbon colour shows"><option value="gradient">Colour: organism × % identity</option><option value="flat">Colour: organism only</option></select>
+      <label title="Print the % identity value (the one chosen in the dropdown) on every ribbon wide enough to hold it. Off: values show only on ribbons you hover or lock."><input type="checkbox" id="labelAll" checked> label % identity on ribbons</label>
+    </div>
+    <div class="seg" role="group" aria-label="What a click does on a collapsed group">
+      <button id="modeExpand" class="on" title="Click a collapsed group to expand it">Click: expand</button>
+      <button id="modeHi" title="Click anything to lock its highlight (double-click a group to expand)">Click: highlight</button>
+    </div>
+    <button id="expAll">Expand all</button>
+    <button id="colAll">Collapse all</button>
+    <button id="reset">Reset</button>
+    <button id="theme" aria-label="Switch the viewer between light and dark mode"></button>
+  </div>
+</header>
+<main>
+  <div class="col">
+  <div class="legrow"><div class="legend" id="legend"></div>
+  <div class="seg" role="group" aria-label="History"><button id="hBack" title="Undo the last click (Alt+←)" disabled>← Back</button><button id="hFwd" title="Redo (Alt+→)" disabled>Forward →</button></div>
+  <button id="snap" title="Take a snapshot of the current view and save it as PNG or SVG">📷 Snapshot</button></div>
+  <div id="stage"><svg id="svg" viewBox="-720 -470 1420 1050" role="img"
+       aria-label="Circos plot linking query genes (left, grouped by organism) to predicted JASPAR motifs (right, grouped by class)"></svg>
+       <div class="zoomctl"><button id="zIn" title="Zoom in">+</button><button id="zOut" title="Zoom out">−</button><button id="zReset" title="Reset view">⤢</button></div>
+       <div id="tip"></div></div>
+  </div>
+  <aside id="panel"><div id="logoBar"><label title="Background used when you save a motif logo (PNG or SVG)">Save motif logos on <select id="logoBg"><option value="white">white</option><option value="black">black</option><option value="transparent">transparent</option></select></label></div><div id="pbody"></div></aside>
+</main>
+
+<div class="modal" id="snapModal" hidden role="dialog" aria-label="Snapshot"><div class="card">
+  <h2>Snapshot of the current view</h2>
+  <div class="hint" style="font-size:12px">Captures exactly what is on screen (current zoom, pan, expanded groups, highlights and theme).</div>
+  <div class="row2">
+    <label>Resolution <select id="snapScale"><option value="1">1× (screen)</option><option value="2" selected>2×</option><option value="3">3×</option><option value="4">4× (print)</option></select></label>
+    <label><input type="checkbox" id="snapLegend" checked> include title &amp; legend</label>
+    <label><input type="checkbox" id="snapBg" checked> solid background</label>
+  </div>
+  <div class="row2" style="margin-top:12px"><img id="snapImg" alt="snapshot preview"></div>
+  <div class="row2"><button id="snapPng"><b>⬇ Save PNG</b></button><button id="snapSvg">⬇ Save SVG</button><button id="snapClose" style="margin-left:auto">Close</button></div>
+</div></div>
+<div class="modal" id="motifModal" hidden role="dialog" aria-label="Motif"><div class="card" style="min-width:min(560px,94vw)">
+  <button class="x" id="motifClose">Close ✕</button><div id="motifBody"></div>
+</div></div>
+
+<script src="bridge.js"></script>
+</body>
+</html>

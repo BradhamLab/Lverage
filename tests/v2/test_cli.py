@@ -237,7 +237,32 @@ class LverageCliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual({p.name for p in destination.iterdir()},
                          {"results.csv", "results_full.csv", "errors.csv", "orfs.fasta",
-                          "metadata.json"})
+                          "metadata.json", "lverage_report.html"})
+        html = (destination / "lverage_report.html").read_text(encoding="utf-8")
+        self.assertTrue(html.startswith("<!DOCTYPE html>"))
+        self.assertIn("<title>bundle", html)                     # titled with the run folder
+
+    def test_no_report_flag_skips_the_html_report(self):
+        self.write_fasta("gene.fa")
+        pipeline = self.matched_pipeline(StubMotifDatabase([make_motif("MA0001.1", "Example")]))
+        with stub_identities(pipeline, return_value=0.9):
+            code, _ = self.run_cli(pipeline, *self.arguments("bundle", "--no-report"))
+        self.assertEqual(code, 0)
+        self.assertFalse((self.root / "bundle" / "lverage_report.html").exists())
+
+    def test_report_failure_warns_but_keeps_the_run_successful(self):
+        self.write_fasta("gene.fa")
+        pipeline = self.matched_pipeline(StubMotifDatabase([make_motif("MA0001.1", "Example")]))
+        with stub_identities(pipeline, return_value=0.9), \
+                patch("lverage.gui.report.build_report", side_effect=RuntimeError("boom")):
+            code, stderr = self.run_cli(pipeline, *self.arguments())
+        destination = self.root / "bundle"
+        self.assertEqual(code, 0)
+        self.assertIn("HTML report was not written", stderr)
+        self.assertIn("lverage-report", stderr)
+        self.assertFalse((destination / "lverage_report.html").exists())
+        self.assertEqual([p.name for p in destination.glob(".*.tmp")], [])
+        self.assertTrue((destination / "results.csv").exists())
         rows = self.read_rows(destination)
         self.assertEqual(list(rows[0]), [
             "Gene", "Ortholog Species", "BLAST Description", "Query Pfam Name",
