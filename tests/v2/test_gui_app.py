@@ -584,29 +584,32 @@ class AppTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
         return self.run_app(path)
 
-    def test_circos_theme_button_switches_whole_viewer(self):
+    def test_viewer_never_changes_the_server_theme(self):
         import lverage.gui.circos_view as circos_view
         from streamlit import config
-        calls = []
+        calls, theme_callbacks = [], []
 
         def fake_circos(data, key, logo_colours=None, on_theme=None):
-            on_theme("light", "1:1")
+            theme_callbacks.append(on_theme)
             return []
 
+        real_set_option = config.set_option
+
+        def record(name, value, *args, **kwargs):
+            calls.append(name)
+            return real_set_option(name, value, *args, **kwargs)
+
         patchers = [patch.object(circos_view, "circos", fake_circos),
-                    patch.object(config, "set_option", lambda n, v: calls.append((n, v)))]
+                    patch.object(config, "set_option", record)]
         for patcher in patchers:
             patcher.start()
             self.addCleanup(patcher.stop)
         at = self.run_app(FIXTURE)
+        at.run()
         self.assertEqual(len(at.exception), 0)
-        options = dict(calls)
-        self.assertEqual(options["theme.base"], "light")
-        self.assertEqual(options["theme.dark.backgroundColor"], "#FFFFFF")
-        self.assertEqual(at.session_state["lv_theme"], "light")
-        count = len(calls)
-        at.run()                                     # the same click is applied once only
-        self.assertEqual(len(calls), count)
+        self.assertTrue(theme_callbacks)
+        self.assertTrue(all(callback is None for callback in theme_callbacks))
+        self.assertFalse([name for name in calls if name.startswith("theme.")])
 
     def test_overview_starts_with_circos_and_hint(self):
         at = self.run_with_pins([])
@@ -656,12 +659,18 @@ class AppTests(unittest.TestCase):
                          ["Gene", "Motif Name", "JASPAR Tool DBD Identity Ratio",
                           "Ortholog Species", "Hit Pfam Name"])
 
-    def test_short_ratio_header_and_csv_default_format(self):
+    def test_short_ratio_header_and_excel_default_format(self):
         at = self.run_app()
         self.select(at, 0)
         proto = at.tabs[2].get("dataframe")[0].proto
         self.assertIn('"label": "JASPAR IR"', proto.columns)
         self.assertIn('"label": "Global ID %"', proto.columns)
+        box = [b for b in at.tabs[2].selectbox if b.label == "Format"][0]
+        self.assertEqual(box.value, "Excel (counts)")
+        self.assertEqual(list(box.options),
+                         ["Excel (counts)", "CSV (counts)", "MEME", "JASPAR", "TRANSFAC"])
+        box.set_value("CSV (counts)").run()
+        self.assertEqual(len(at.exception), 0)
         box = [b for b in at.tabs[2].selectbox if b.label == "Format"][0]
         self.assertEqual(box.value, "CSV (counts)")
 

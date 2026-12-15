@@ -1,7 +1,10 @@
 """Motif matrix maths and file writers (no streamlit)."""
 
+import io
 import math
 import re
+from xml.sax.saxutils import escape as xml_escape
+import zipfile
 
 from .bundle import BASES
 
@@ -180,6 +183,86 @@ def to_matrix_csv(pfm):
     for b in BASES:
         lines.append(b + "," + ",".join(_number(v) for v in pfm.counts[b]))
     return "\n".join(lines) + "\n"
+
+
+XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+_XLSX_PARTS = {
+    "[Content_Types].xml": (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+        '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        '</Types>'),
+    "_rels/.rels": (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+        '</Relationships>'),
+    "xl/workbook.xml": (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        '<sheets><sheet name="Matrix" sheetId="1" r:id="rId1"/></sheets></workbook>'),
+    "xl/_rels/workbook.xml.rels": (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+        '</Relationships>'),
+}
+
+
+def _column_letter(index):
+    """Spreadsheet column letters for a zero-based column index (0 -> A, 26 -> AA)."""
+    letters = ""
+    index += 1
+    while index:
+        index, remainder = divmod(index - 1, 26)
+        letters = chr(ord("A") + remainder) + letters
+    return letters
+
+
+def _xlsx_cell(ref, value):
+    """One worksheet cell: numbers as numeric cells, everything else as inline text."""
+    if isinstance(value, str):
+        return f'<c r="{ref}" t="inlineStr"><is><t>{xml_escape(value)}</t></is></c>'
+    return f'<c r="{ref}"><v>{_number(value)}</v></c>'
+
+
+def to_matrix_xlsx(pfm):
+    """Write the count matrix as an Excel workbook with one row per base.
+
+    The sheet, named ``Matrix``, has a header row ``base, 1, 2, ..., W`` and then
+    one row per base with its counts as numeric cells.
+
+    Parameters
+    ----------
+    pfm : Pfm
+        The motif counts.
+
+    Returns
+    -------
+    bytes
+        The ``.xlsx`` file contents.
+    """
+    table = [["base"] + list(range(1, pfm.width + 1))]
+    table += [[b] + [float(v) for v in pfm.counts[b]] for b in BASES]
+    rows = []
+    for r, values in enumerate(table, start=1):
+        cells = "".join(_xlsx_cell(f"{_column_letter(c)}{r}", v)
+                        for c, v in enumerate(values))
+        rows.append(f'<row r="{r}">{cells}</row>')
+    sheet = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+             '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+             f'<sheetData>{"".join(rows)}</sheetData></worksheet>')
+    parts = dict(_XLSX_PARTS, **{"xl/worksheets/sheet1.xml": sheet})
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, text in parts.items():
+            archive.writestr(zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0)), text)
+    return buffer.getvalue()
 
 
 def safe_identifier(text):

@@ -1204,16 +1204,10 @@ def _write_report(output_dir):
     try:
         from .gui.report import DEFAULT_NAME, build_report
         path = Path(output_dir) / DEFAULT_NAME
-        temporary = Path(output_dir) / ("." + DEFAULT_NAME + ".tmp")
-        temporary.write_text(build_report(output_dir), encoding="utf-8")
-        os.replace(temporary, path)
+        write_text_atomically(path, build_report(output_dir))
     except Exception as error:
         print(f"lverage: warning: the HTML report was not written: {_redact_error(error)} "
               f"(try: lverage-report {output_dir})", file=sys.stderr)
-        try:
-            temporary.unlink()
-        except (NameError, OSError):
-            pass
         return None
     print(f"lverage: wrote {path}", file=sys.stderr)
     return path

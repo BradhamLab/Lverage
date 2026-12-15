@@ -17,8 +17,8 @@ from lverage.gui.compare import compare_entries, comparison_html
 from lverage.gui.excel import rows_to_xlsx
 from lverage.gui.logo import circos_logo_png, circos_logo_svg, circos_logo_svg_file
 from lverage.gui.motif_formats import (
-    download_basename, motif_id_for, motif_name_for, to_jaspar, to_matrix_csv,
-    to_meme, to_transfac)
+    XLSX_MIME, download_basename, motif_id_for, motif_name_for, to_jaspar, to_matrix_csv,
+    to_matrix_xlsx, to_meme, to_transfac)
 from lverage.gui.overview import (
     any_below_inner, flow_links, gene_ledger, gene_order, gene_spokes, top_motifs,
     total_motif_rows)
@@ -26,7 +26,7 @@ from lverage.gui.overview_svg import (
     esc, flow_svg, inspector_html, ledger_html, top_motifs_html, wheel_svg)
 from lverage.gui.theme import (
     DEFAULT_LOGO_SCHEME, LOGO_CARD, LOGO_SCHEMES, chart_palette, logo_colours_for, footer_html, load_logo_bytes,
-    TYPOGRAPHY, theme_options,
+    TYPOGRAPHY,
     style_block)
 from lverage.cli import RESULT_HEADERS
 from lverage.gui.report import refresh_report
@@ -47,8 +47,11 @@ GLOBAL_COLUMN = "Global Alignment Identity Percent"
 # The circos selection table shows the compact results.csv columns plus the E-value;
 # its downloads keep every column of results_full.csv.
 SELECTION_COLUMNS = tuple(c for c in RESULT_HEADERS if c != PFM_COLUMN) + (EVALUE_COLUMN,)
-FORMATS = {"CSV (counts)": (None, ".csv"), "MEME": (to_meme, ".meme"),
-           "JASPAR": (to_jaspar, ".jaspar"), "TRANSFAC": (to_transfac, ".transfac")}
+EXCEL_FORMAT = "Excel (counts)"
+CSV_FORMAT = "CSV (counts)"
+FORMATS = {EXCEL_FORMAT: (None, ".xlsx"), CSV_FORMAT: (None, ".csv"),
+           "MEME": (to_meme, ".meme"), "JASPAR": (to_jaspar, ".jaspar"),
+           "TRANSFAC": (to_transfac, ".transfac")}
 FORMAT_STATE_KEY = "motif_format_choice"
 INDICES_STATE_KEY = "_results_indices"
 CIRCOS_INDICES_STATE_KEY = "_circos_indices"
@@ -229,16 +232,19 @@ def _matrix_panel(rows, index, pfm, key_prefix="results", title=True):
     st.session_state[FORMAT_STATE_KEY] = choice
     writer, extension = FORMATS[choice]
     try:
-        text = (to_matrix_csv(pfm) if writer is None else
-                writer(pfm, motif_id_for(index, row), motif_name_for(row)))
+        if choice == EXCEL_FORMAT:
+            data, mime = to_matrix_xlsx(pfm), XLSX_MIME
+        elif choice == CSV_FORMAT:
+            data, mime = to_matrix_csv(pfm), "text/csv"
+        else:
+            data, mime = writer(pfm, motif_id_for(index, row), motif_name_for(row)), "text/plain"
     except ValueError as error:
         st.error(md_text(error))
         return
     with save:
-        st.download_button("Save matrix", text,
+        st.download_button("Save matrix", data,
                            file_name=download_basename(index, row) + extension,
-                           mime="text/csv" if writer is None else "text/plain",
-                           key=f"{key_prefix}_save_matrix", width="stretch")
+                           mime=mime, key=f"{key_prefix}_save_matrix", width="stretch")
 
 
 def _range_filters(rows):
@@ -558,33 +564,12 @@ def _table_with_panels(rows, columns, indices, key_parts, state_key, logo_colour
             _matrix_panel(rows, selected, pfm, key_prefix=state_key)
 
 
-THEME_STATE_KEY = "lv_theme"
-THEME_REQUEST_STATE_KEY = "lv_theme_request"
-
-
-def _set_theme(theme, request):
-    """Switch the whole viewer to ``theme`` when the circos button asks (once per click)."""
-    if st.session_state.get(THEME_REQUEST_STATE_KEY) == request:
-        return
-    st.session_state[THEME_REQUEST_STATE_KEY] = request
-    if st.session_state.get(THEME_STATE_KEY) == theme and _theme_type() == theme:
-        return
-    st.session_state[THEME_STATE_KEY] = theme
-    from streamlit import config
-    for name, value in theme_options(theme).items():
-        config.set_option(name, value)
-    st.rerun()
-
-
 def _theme_type():
     """Return ``"light"`` or ``"dark"`` for the active theme (light if unknown).
 
-    A choice made with the circos light/dark button wins: Streamlit reports the new
-    theme only from the run after it is applied.
+    Each browser picks its theme in Streamlit's own Settings menu (or follows the
+    system); the viewer never changes the server-wide theme options.
     """
-    chosen = st.session_state.get(THEME_STATE_KEY)
-    if chosen in ("light", "dark"):
-        return chosen
     try:
         value = st.context.theme.type
     except Exception:  # Older Streamlit, or a runtime without theme information.
@@ -672,7 +657,7 @@ def _overview_tab(bundle, logo_colours, circos_logos=None):
     from lverage.gui.circos_view import circos
     digest = hashlib.sha1(str(bundle.path).encode()).hexdigest()[:10]
     _section("Run Overview")
-    pins = circos(data, key="circos_" + digest, logo_colours=circos_logos, on_theme=_set_theme)
+    pins = circos(data, key="circos_" + digest, logo_colours=circos_logos)
     st.caption("Query genes linked to their predicted JASPAR motifs. "
                "Left: query genes grouped by species (inferred from the gene-name prefix). "
                "Right: predicted JASPAR motifs grouped by motif class. Each ribbon links a "
@@ -778,9 +763,21 @@ def _start_path():
     return path
 
 
-@st.dialog("Rename Run Folder?")
+PENDING_RENAME_STATE_KEY = "_pending_rename"
+
+
+def _clear_pending_rename():
+    """Forget the rename waiting for confirmation (cancel, dismiss or confirm)."""
+    st.session_state.pop(PENDING_RENAME_STATE_KEY, None)
+
+
+@st.dialog("Rename Run Folder?", on_dismiss=_clear_pending_rename)
 def _confirm_rename(run_dir, new_name):
-    """Ask before renaming: the run's folder on disk is renamed too."""
+    """Ask before renaming: the run's folder on disk is renamed too.
+
+    The pending rename lives in session state, so the dialog is drawn again on every
+    run until it is confirmed, cancelled or dismissed.
+    """
     old = Path(run_dir).name
     st.warning(f"This renames the run folder on disk from **{md_text(old)}** to "
                f"**{md_text(new_name)}**. Scripts, notes or links that use the old folder "
@@ -788,10 +785,12 @@ def _confirm_rename(run_dir, new_name):
     yes, no = st.columns(2)
     with no:
         if st.button("Cancel", width="stretch", key="rename_cancel"):
+            _clear_pending_rename()
             st.rerun()
     with yes:
         if st.button("Yes, Rename Folder", type="primary", width="stretch",
                      key="rename_confirm"):
+            _clear_pending_rename()
             try:
                 new_path = rename_run(run_dir, new_name)
             except (ValueError, OSError) as error:
@@ -818,8 +817,13 @@ def _rename_section(run_dir, holder):
             clicked = st.button("Rename", key="rename_button_" + digest)
         if clicked and new_name.strip() == Path(run_dir).name:
             st.toast("That is already the run's folder name.")
-        elif clicked:   # a dialog cannot open from inside the popover
-            _confirm_rename(run_dir, new_name)
+        elif clicked:
+            st.session_state[PENDING_RENAME_STATE_KEY] = (str(run_dir), new_name)
+        pending = st.session_state.get(PENDING_RENAME_STATE_KEY)
+        if pending and pending[0] != str(run_dir):   # left over from another run
+            _clear_pending_rename()
+        elif pending:                                # a dialog cannot open inside the popover
+            _confirm_rename(run_dir, pending[1])
 
 
 def _run_summary(metadata):

@@ -212,7 +212,7 @@ the CSVs. It runs in your web browser, served by Streamlit from your own machine
 ### Starting the viewer
 
 1. Install it once, from the repository root, into the Python environment you use
-   for Lverage (this adds Streamlit 1.51 or newer and XlsxWriter):
+   for Lverage (this adds Streamlit 1.55 or newer and XlsxWriter):
 
    ```bash
    pip install -e '.[gui]'
@@ -275,8 +275,8 @@ session in the GUI: other open tabs, and a `lverage-gui` restarted with the old
 path, still point at the old folder, so use the new path or open the parent
 folder.
 
-The GUI follows your system or browser light/dark setting, and the switch on the
-circos plot changes the whole app. Sequence logos use colour-blind-safe colours by
+The GUI follows your system or browser light/dark setting; to override it for your
+own browser, use Streamlit's menu (⋮, top right) → Settings → Theme. Sequence logos use colour-blind-safe colours by
 default; "Color Preference" in the top bar switches to the classic A/C/G/T colours.
 It also respects the high-contrast, forced-colours and reduced-motion settings of
 your system.
@@ -294,7 +294,7 @@ your system.
   `results_full.csv` (toggle between them). Filters cover gene, search by column,
   "only rows with a motif", the circos selection and, for the full file, numeric
   ranges. Click a cell for the motif logo (save as PNG or SVG) and count matrix
-  (save as CSV counts, MEME, JASPAR or TRANSFAC).
+  (save as Excel counts, the default, or CSV counts, MEME, JASPAR or TRANSFAC).
 - **Errors**: the contents of `errors.csv`, with gene and text filters.
 - **Run Info**: completion status, gene counts, settings and the raw
   `metadata.json`.

@@ -1,13 +1,34 @@
 import csv
 import io
 import unittest
+from xml.etree import ElementTree
+import zipfile
 
 from Bio import motifs
 
 from lverage.gui.bundle import Pfm, parse_pfm
 from lverage.gui.motif_formats import (
     _consensus, download_basename, information_content, motif_name_for, probabilities,
-    safe_identifier, to_jaspar, to_matrix_csv, to_meme, to_transfac)
+    safe_identifier, to_jaspar, to_matrix_csv, to_matrix_xlsx, to_meme, to_transfac)
+
+_NS = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+
+
+def read_xlsx(data):
+    """Read the single sheet of a workbook back as rows of strings and floats."""
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        root = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    rows = []
+    for row in root.iterfind(".//m:row", _NS):
+        values = []
+        for cell in row.iterfind("m:c", _NS):
+            if cell.get("t") == "inlineStr":
+                values.append(cell.find("m:is/m:t", _NS).text)
+            else:
+                values.append(float(cell.find("m:v", _NS).text))
+        rows.append(values)
+    return rows
+
 
 PFM = parse_pfm('{"A":[12.0,1,0],"C":[0,2,1.5],"G":[1,9,0],"T":[0,1,12]}')
 
@@ -53,6 +74,28 @@ class RoundTripTests(unittest.TestCase):
         for row in rows[1:]:
             self.assertEqual([float(x) for x in row[1:]], PFM.counts[row[0]])
         self.assertNotIn("\r", to_matrix_csv(PFM))
+
+    def test_matrix_xlsx(self):
+        data = to_matrix_xlsx(PFM)
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            self.assertIsNone(archive.testzip())
+            self.assertIn("[Content_Types].xml", archive.namelist())
+            self.assertIn('name="Matrix"', archive.read("xl/workbook.xml").decode())
+        rows = read_xlsx(data)
+        self.assertEqual(rows[0], ["base", 1.0, 2.0, 3.0])
+        self.assertEqual([r[0] for r in rows[1:]], ["A", "C", "G", "T"])
+        for row in rows[1:]:
+            self.assertEqual(row[1:], PFM.counts[row[0]])
+        self.assertEqual(data, to_matrix_xlsx(PFM))
+
+    def test_matrix_xlsx_wide_motif_columns(self):
+        width = 30
+        pfm = Pfm({b: [1.0] * width for b in "ACGT"})
+        with zipfile.ZipFile(io.BytesIO(to_matrix_xlsx(pfm))) as archive:
+            sheet = archive.read("xl/worksheets/sheet1.xml").decode()
+        self.assertIn('r="Z1"', sheet)
+        self.assertIn('r="AE1"', sheet)
+        self.assertEqual(len(read_xlsx(to_matrix_xlsx(pfm))[0]), width + 1)
 
 
 class FormatFixTests(unittest.TestCase):

@@ -10,7 +10,6 @@ import argparse
 import base64
 from html import escape
 import json
-import os
 from pathlib import Path
 import sys
 
@@ -22,6 +21,7 @@ from .circos import (
     GENE, MOTIF_CLASS, MOTIF_NAME, UNCLASSIFIED, circos_data, data_json, motif_classes)
 from .overview import infer_species
 from lverage.cli import RESULT_HEADERS
+from lverage.run_naming import write_text_atomically
 
 COMPONENT_DIR = Path(__file__).with_name("circos_component")
 # The table shows the compact results.csv columns plus the E-value, as in the viewer;
@@ -696,15 +696,9 @@ def refresh_report(run_dir):
     path = Path(run_dir) / DEFAULT_NAME
     if not path.is_file():
         return None
-    temporary = Path(run_dir) / ("." + DEFAULT_NAME + ".tmp")
     try:
-        temporary.write_text(build_report(run_dir), encoding="utf-8")
-        os.replace(temporary, path)
+        write_text_atomically(path, build_report(run_dir))
     except Exception:
-        try:
-            temporary.unlink()
-        except OSError:
-            pass
         return None
     return path
 
@@ -731,8 +725,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     out = Path(args.output) if args.output else Path(args.run_dir) / DEFAULT_NAME
     try:
-        html = build_report(args.run_dir)
-        out.write_text(html, encoding="utf-8")
+        write_text_atomically(out, build_report(args.run_dir))
     except (BundleError, ValueError, OSError) as error:
         print(f"lverage-report: {error}", file=sys.stderr)
         return 1

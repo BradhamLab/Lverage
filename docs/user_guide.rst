@@ -103,7 +103,10 @@ results (only rows where a motif was found), ``results_full.csv`` contains every
 row with 19 columns,
 ``errors.csv`` contains execution diagnostics, ``orfs.fasta`` stores each
 unique candidate protein sequence once, and ``metadata.json`` records run
-settings and summaries. Optional executable
+settings and summaries. After those are published, the run also writes
+``lverage_report.html``, an interactive overview that opens in any browser
+(``--no-report`` skips it; a failure to write it only prints a warning).
+Optional executable
 overrides are ``--blastp`` (``blastp``),
 ``--blastdbcmd`` (``blastdbcmd``), ``--makeblastdb`` (``makeblastdb``),
 ``--datasets`` (``datasets``), and ``--pfamscan`` (``pfam_scan.pl``).
@@ -565,11 +568,20 @@ Viewing results (GUI)
 ---------------------
 
 ``lverage-gui RUN_OR_PARENT_DIR`` opens a read-only viewer; it needs the ``gui``
-extra (``pip install -e '.[gui]'``). The folder may be one run or a parent
-folder holding runs, which adds a "Run" picker. The viewer has four tabs.
+extra (``pip install -e '.[gui]'``, which installs Streamlit 1.55 or newer and
+XlsxWriter). The folder may be one run or a parent folder holding runs, which adds
+a "Run" picker. The viewer has five tabs: Overview, Comparisons, All Results,
+Errors and Run Info. It follows the system light/dark setting; each browser can
+override it in Streamlit's menu (⋮) → Settings → Theme.
 
-**Overview** is the first screen. It draws three figures from ``results.csv`` and
-the optional ``results_full.csv``:
+**Overview** opens with the interactive circos plot, drawn from
+``results_full.csv``. Query genes, grouped by species, sit on the left; predicted
+JASPAR motifs, grouped by motif class, on the right; each ribbon links a gene to a
+motif through its best-supporting BLAST hit. Click a gene, motif, group or ribbon
+to lock it: its rows appear below, beside the motif logo and count matrix of the
+clicked row. Without ``results_full.csv`` there is no plot and the summary figures
+show directly; otherwise "Show Summary Figures" opens them. The three summary
+figures come from ``results.csv`` and the optional ``results_full.csv``:
 
 * *Fig. 1, motifs per gene.* A spoke wheel with one spoke per input gene, in the
   order of ``references.input_files`` in ``metadata.json``, grouped by DBD family
@@ -601,19 +613,29 @@ The query species is inferred from the gene-name prefix: ``fly_``, ``frog_`` and
 one of these prefixes, the figures show no species colours or legend and the flow
 chart starts from the gene.
 
-**Results tables** shows the rows of either file: a toggle chooses "Compact
-(results.csv)" or "Full (results_full.csv)" and appears only if both exist. The
-filters work on the file shown: gene, search column and text, and "Only rows with
-a motif" (a non-blank Motif Matrix ID in the full file). For the full file there are
-also ranges for Global Alignment Identity Percent, BLAST Identity Percent and
-JASPAR Tool DBD Identity Ratio, and a maximum BLAST E-value. A row with a blank value
-is excluded by a range only once that range is narrowed from its full extent. The
-count above the table reads "N of M rows", and "Download filtered table (CSV)" saves
-exactly the filtered rows with every column of the file, including the matrix.
-Click a cell to see the motif logo and matrix and to download them.
+**Comparisons** stacks the logos of motifs added from ticked rows ("Add to
+Comparison") on one position scale, and shows the count matrix of a chosen motif.
 
-**Errors** shows ``errors.csv`` with gene and text filters, and **Run info** shows
+**All Results** shows the rows of either file: a toggle chooses "Compact
+(results.csv)" or "Full (results_full.csv)" and appears only if both exist. The
+filters work on the file shown: gene, search column and text, "Only rows with a
+motif" (a non-blank Motif Matrix ID in the full file) and the circos selection. For
+the full file there are also ranges for Global Alignment Identity Percent, BLAST
+Identity Percent and JASPAR Tool DBD Identity Ratio, and a maximum BLAST E-value. A
+row with a blank value is excluded by a range only once that range is narrowed from
+its full extent. "Download CSV" and "Download Excel" save the filtered rows with
+every column (the Excel file has each row's motif logo as a picture); ticked rows
+can be saved on their own. Click a cell to see the motif logo (save as PNG or SVG)
+and the count matrix, saved as Excel counts by default, or as CSV counts, MEME,
+JASPAR or TRANSFAC.
+
+**Errors** shows ``errors.csv`` with gene and text filters, and **Run Info** shows
 the completion status, gene counts, settings and the raw ``metadata.json``.
+
+Every run also writes ``lverage_report.html`` to its folder (skip it with
+``lverage --no-report``): one self-contained page with the circos plot and its
+row table that opens in any browser. ``lverage-report RUN_DIR`` writes it again,
+for example for an older run.
 
 FASTA format
 ------------

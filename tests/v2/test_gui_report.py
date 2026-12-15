@@ -111,5 +111,24 @@ class ReportTests(unittest.TestCase):
             self.assertIn("results_full.csv", err.getvalue())
 
 
+    def test_planted_temp_symlink_is_never_followed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp) / "run"
+            shutil.copytree(FIXTURE, run)
+            precious = Path(tmp) / "precious.txt"
+            precious.write_text("keep me", encoding="utf-8")
+            try:
+                (run / ("." + report.DEFAULT_NAME + ".tmp")).symlink_to(precious)
+            except (OSError, NotImplementedError):
+                self.skipTest("symbolic links are not supported here")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(report.main([str(run)]), 0)
+            self.assertIsNotNone(report.refresh_report(run))
+            self.assertEqual(precious.read_text(encoding="utf-8"), "keep me")
+            written = run / report.DEFAULT_NAME
+            self.assertFalse(written.is_symlink())
+            self.assertTrue(written.read_text(encoding="utf-8").startswith("<!DOCTYPE html>"))
+
+
 if __name__ == "__main__":
     unittest.main()
