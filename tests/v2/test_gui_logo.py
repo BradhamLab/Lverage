@@ -5,6 +5,12 @@ from unittest.mock import patch
 from lverage.gui.bundle import Pfm
 from lverage.gui.logo import COLOURS, logo_svg
 
+try:
+    import PIL  # noqa: F401
+    HAS_PIL = True
+except ImportError:
+    HAS_PIL = False
+
 NS = "{http://www.w3.org/2000/svg}"
 
 
@@ -48,10 +54,8 @@ class LogoTests(unittest.TestCase):
         self.assertNotIn(COLOURS["A"], svg)
 
 
-if __name__ == "__main__":
-    unittest.main()
 
-
+@unittest.skipUnless(HAS_PIL, "Pillow not installed")
 class PngFontFallbackTests(unittest.TestCase):
     def pfm(self):
         return Pfm(counts={"A": [10.0, 0.0], "C": [0.0, 10.0], "G": [0.0, 0.0], "T": [0.0, 0.0]})
@@ -91,3 +95,6 @@ class PngFontFallbackTests(unittest.TestCase):
         from PIL import ImageDraw
         with patch.object(ImageDraw.ImageDraw, "text", side_effect=OSError("no freetype")):
             self.assert_png(self.render())
+
+if __name__ == "__main__":
+    unittest.main()

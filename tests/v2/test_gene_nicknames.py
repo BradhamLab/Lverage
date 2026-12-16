@@ -19,7 +19,10 @@ from lverage.gui.bundle import (
 from lverage.gui.circos import circos_data, family_of, short_name
 from lverage.gui.overview import infer_species
 
-from . import test_cli as base
+try:
+    from . import test_cli as base
+except ImportError:
+    import test_cli as base  # discovered with tests/v2 as the top-level directory (CI)
 
 FIXTURE = Path(__file__).parent / "fixtures" / "gui_bundle"
 GENES = ["alpha", "beta", "human_Sox2"]
