@@ -181,19 +181,27 @@ class CircosLogoTests(unittest.TestCase):
         self.assertEqual(logo_colours_for("Classic", "dark"), logo_colours_for("Classic", "light"))
 
 
+class DescribePinNicknameTests(unittest.TestCase):
+    def test_a_locked_gene_is_shown_by_its_nickname(self):
+        names = {"GENE1": "Sox2 copy B"}
+        self.assertEqual(cc.describe_pin("q:GENE1", names), "gene Sox2 copy B")
+        self.assertEqual(cc.describe_pin("q:GENE2", names), "gene GENE2")
+        self.assertEqual(cc.describe_pin("q:GENE1"), "gene GENE1")
+        self.assertEqual(cc.describe_pin("m:MA0001", names), "motif MA0001")
+        ribbon = cc.describe_pin("q:GENE1" + cc.RIBBON_SEP + "R:bHLH", names)
+        self.assertEqual(ribbon, "gene Sox2 copy B \u2192 class bHLH")
+
+
 if __name__ == "__main__":
     unittest.main()
 
 
-class ThemeOptionsTests(unittest.TestCase):
-    def test_options_force_one_theme_in_both_sections(self):
-        from lverage.gui.theme import DARK_THEME, LIGHT_THEME, theme_options
-        dark = theme_options("dark")
-        self.assertEqual(dark["theme.base"], "dark")
-        for mode in ("light", "dark"):
-            for name, value in DARK_THEME.items():
-                self.assertEqual(dark[f"theme.{mode}.{name}"], value)
-        light = theme_options("light")
-        self.assertEqual(light["theme.base"], "light")
-        self.assertEqual(light["theme.dark.textColor"], LIGHT_THEME["textColor"])
-
+class ThemeFlagsTests(unittest.TestCase):
+    def test_launch_flags_define_both_themes_and_no_server_wide_switch_remains(self):
+        from lverage.gui import theme
+        flags = theme.theme_flags()
+        for mode, values in (("light", theme.LIGHT_THEME), ("dark", theme.DARK_THEME)):
+            for name, value in values.items():
+                at = flags.index(f"--theme.{mode}.{name}")
+                self.assertEqual(flags[at + 1], value)
+        self.assertFalse(hasattr(theme, "theme_options"))   # one browser's choice never changes the server

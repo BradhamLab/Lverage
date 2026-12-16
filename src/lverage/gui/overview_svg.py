@@ -79,7 +79,7 @@ def _arc(radius, start, end):
     return f"M{x0:.2f},{y0:.2f} A{radius},{radius} 0 {large} 1 {x1:.2f},{y1:.2f}"
 
 
-def wheel_svg(spokes, palette, *, total=None):
+def wheel_svg(spokes, palette, *, total=None, names=None):
     """Draw the spoke wheel: one spoke per gene, one dot per distinct motif.
 
     Parameters
@@ -90,6 +90,8 @@ def wheel_svg(spokes, palette, *, total=None):
         Chart colours from ``theme.chart_palette``.
     total : int, optional
         The number shown at the centre; defaults to the sum of the genes' rows.
+    names : mapping of str to str, optional
+        Gene nicknames; a gene with one is labelled by it.
 
     Returns
     -------
@@ -101,6 +103,7 @@ def wheel_svg(spokes, palette, *, total=None):
     """
     if not spokes:
         return _empty("No genes in this run", palette)
+    names = names or {}
     if total is None:
         total = sum(s.rows for s in spokes)
     species_on = any(s.species for s in spokes)
@@ -138,7 +141,7 @@ def wheel_svg(spokes, palette, *, total=None):
                     x, y = _point(_radius(dot.ratio), mid)
                     r = max(_DOT_MIN, _DOT_MAX * math.sqrt(dot.rows / max_rows))
                     ratio = "n/a" if dot.ratio is None else f"{dot.ratio:.2f}"
-                    tip = f"{spoke.gene} · {dot.label} · {ratio} · {dot.rows} rows"
+                    tip = f"{names.get(spoke.gene, spoke.gene)} · {dot.label} · {ratio} · {dot.rows} rows"
                     out.append(f'<circle cx="{x:.2f}" cy="{y:.2f}" r="{r:.2f}" fill="{colour}" '
                                f'fill-opacity="0.8" stroke="{palette["bg"]}" '
                                f'stroke-width="0.8"><title>{esc(tip)}</title></circle>')
@@ -147,7 +150,7 @@ def wheel_svg(spokes, palette, *, total=None):
                 x1, y1 = _point(_R0 + 22, mid)
                 out.append(f'<line class="stub" x1="{x0:.2f}" y1="{y0:.2f}" x2="{x1:.2f}" '
                            f'y2="{y1:.2f}" stroke="{palette["muted"]}" stroke-width="1.5" '
-                           f'stroke-dasharray="3 3"><title>{esc(spoke.gene)} · no motif'
+                           f'stroke-dasharray="3 3"><title>{esc(names.get(spoke.gene, spoke.gene))} · no motif'
                            "</title></line>")
             lx, ly = _point(_R1 + 14, mid)
             flip = math.cos(math.radians(mid)) < 0
@@ -156,7 +159,8 @@ def wheel_svg(spokes, palette, *, total=None):
                 f'<text transform="translate({lx:.2f},{ly:.2f}) rotate({rotation:.2f})" '
                 f'dy="0.35em" text-anchor="{"end" if flip else "start"}" font-size="14" '
                 f'fill="{palette["text"] if spoke.dots else palette["muted"]}" {FONT}>'
-                f'{esc(_clip(spoke.gene, 18))}<title>{esc(spoke.gene)}</title></text>')
+                f'{esc(_clip(names.get(spoke.gene, spoke.gene), 18))}'
+                f'<title>{esc(names.get(spoke.gene, spoke.gene))}</title></text>')
             out.append("</g>")
             angle += step
         arc_end = angle
@@ -211,7 +215,7 @@ def _sorted_layer(names, totals, keep_first):
     return sorted(names, key=lambda n: (n == OTHER_MOTIFS, -totals[n], n))
 
 
-def flow_svg(flow, palette):
+def flow_svg(flow, palette, nicknames=None):
     """Draw the three-column flow chart as a Sankey diagram.
 
     Parameters
@@ -220,6 +224,8 @@ def flow_svg(flow, palette):
         Nodes and links from ``flow_links``.
     palette : dict
         Chart colours from ``theme.chart_palette``.
+    nicknames : mapping of str to str, optional
+        Gene nicknames, used for first-column nodes that are genes.
 
     Returns
     -------
@@ -304,7 +310,7 @@ def flow_svg(flow, palette):
              f"{xm:.2f},{y0 + thickness:.2f} {x0:.2f},{y0 + thickness:.2f} Z")
         unit = "result rows" if flow.fallback else "BLAST hits"
         bands.append(f'<path d="{d}" fill="{colour}" fill-opacity="0.4">'
-                     f'<title>{esc(_name(flow, link.source))} → {esc(_name(flow, link.target))} · '
+                     f'<title>{esc(_name(flow, link.source, nicknames))} → {esc(_name(flow, link.target, nicknames))} · '
                      f'{_fmt(link.value)} {unit}</title></path>')
     out.extend(bands)
     for i in range(layers):
@@ -316,8 +322,8 @@ def flow_svg(flow, palette):
             else:
                 colour = palette["muted"] if n == OTHER_MOTIFS else palette["text"]
             out.append(f'<rect x="{xs[i]:.2f}" y="{y:.2f}" width="{_FNODE}" height="{h:.2f}" '
-                       f'fill="{colour}"><title>{esc(_name(flow, n))} · {_fmt(totals[i][n])}</title></rect>')
-            label = (f'<tspan>{esc(_clip(_name(flow, n), 24))}</tspan><tspan dx="6" '
+                       f'fill="{colour}"><title>{esc(_name(flow, n, nicknames))} · {_fmt(totals[i][n])}</title></rect>')
+            label = (f'<tspan>{esc(_clip(_name(flow, n, nicknames), 24))}</tspan><tspan dx="6" '
                      f'style="{NUM_STYLE}" fill="{palette["muted"]}">{_fmt(totals[i][n])}</tspan>')
             if i == 0:
                 out.append(f'<text x="{xs[i] - 6:.2f}" y="{label_y[(i, n)]:.2f}" dy="0.35em" '
@@ -336,8 +342,9 @@ def flow_svg(flow, palette):
     return "".join(out)
 
 
-def _name(flow, node):
-    return flow.labels.get(node, node)
+def _name(flow, node, names=None):
+    label = flow.labels.get(node, node)
+    return (names or {}).get(label, label)
 
 
 # ---------------------------------------------------------------------- ledger
@@ -369,7 +376,7 @@ def _bars(row, palette, label_t):
             + "".join(parts) + "</svg>")
 
 
-def ledger_html(ledger, palette):
+def ledger_html(ledger, palette, names=None):
     """Render the per-gene ledger as an HTML table with inline SVG bars.
 
     Parameters
@@ -378,6 +385,8 @@ def ledger_html(ledger, palette):
         Rows and flags from ``gene_ledger``.
     palette : dict
         Chart colours from ``theme.chart_palette``.
+    names : mapping of str to str, optional
+        Gene nicknames; a gene with one is listed by it.
 
     Returns
     -------
@@ -402,7 +411,7 @@ def ledger_html(ledger, palette):
     body = []
     for row in ledger.rows:
         zero = row.rows == 0
-        cells = [f"<td>{esc(row.gene)}</td>"]
+        cells = [f"<td>{esc((names or {}).get(row.gene, row.gene))}</td>"]
         if ledger.species:
             cells.append(f"<td>{esc(row.species or '')}</td>")
         marker = ' <span class="lv-flag">(no motif)</span>'
@@ -427,13 +436,15 @@ def ledger_html(ledger, palette):
 
 # ------------------------------------------------------------------- inspector
 
-def inspector_html(spoke):
+def inspector_html(spoke, names=None):
     """Render the facts about one gene for the inspector.
 
     Parameters
     ----------
     spoke : Spoke
         The chosen gene.
+    names : mapping of str to str, optional
+        Gene nicknames; a gene with one is shown by it, then its real name.
 
     Returns
     -------
@@ -443,7 +454,9 @@ def inspector_html(spoke):
         family. All text is escaped.
     """
     pfams = ", ".join(spoke.pfams) if spoke.pfams else "none"
-    lines = [f"<strong>{esc(spoke.gene)}</strong>",
+    nickname = (names or {}).get(spoke.gene)
+    title = f"{esc(nickname)} ({esc(spoke.gene)})" if nickname else esc(spoke.gene)
+    lines = [f"<strong>{title}</strong>",
              f"Query Pfam: {esc(pfams)}"]
     if not spoke.dots:
         lines.append(f"No motif for this gene. Family: {esc(spoke.family)}")

@@ -44,6 +44,7 @@ def main(argv=None):
         help="address to listen on; use 0.0.0.0 to allow other machines "
              "(exposes results on the network)")
     args = parser.parse_args(argv)
+    args.output_dir = str(Path(args.output_dir).expanduser())
     if not Path(args.output_dir).is_dir():
         print(f"error: not a directory: {args.output_dir}", file=sys.stderr)
         raise SystemExit(2)

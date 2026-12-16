@@ -8,6 +8,7 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from lverage.gui import report
 
@@ -93,6 +94,70 @@ class ReportTests(unittest.TestCase):
             self.assertIn("<h1>New</h1>", html)
             self.assertEqual(list(new.glob(".*.tmp")), [])
 
+    def test_report_is_written_atomically_without_fixed_temp_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp) / "run"
+            shutil.copytree(FIXTURE, run)
+            (run / ".lverage_report.html.tmp").write_text("someone else's file")
+            path = report.write_report(run)
+            self.assertEqual(path, run / report.DEFAULT_NAME)
+            self.assertTrue(path.read_text(encoding="utf-8").startswith("<!DOCTYPE html>"))
+            self.assertEqual((run / ".lverage_report.html.tmp").read_text(),
+                             "someone else's file")                    # never touched
+            self.assertEqual([p.name for p in run.glob(".*.tmp")], [".lverage_report.html.tmp"])
+
+    def test_write_report_expands_tilde(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.copytree(FIXTURE, Path(tmp) / "run")
+            with patch.dict("os.environ", {"HOME": tmp, "USERPROFILE": tmp}):
+                path = report.write_report("~/run")
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(report.main(["~/run", "-o", "~/copy.html"]), 0)
+            self.assertEqual(path, Path(tmp) / "run" / report.DEFAULT_NAME)
+            self.assertTrue((Path(tmp) / "copy.html").is_file())
+
+    def test_unwritable_folder_is_reported_not_raised(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp) / "run"
+            shutil.copytree(FIXTURE, run)
+            (run / report.DEFAULT_NAME).write_text("old", encoding="utf-8")
+            denied = PermissionError(13, "Permission denied")
+            with patch("lverage.gui.report.write_text_atomically", side_effect=denied):
+                problems = []
+                self.assertIsNone(report.refresh_report(run, problems))
+                self.assertEqual(len(problems), 1)
+                self.assertIn("Permission denied", problems[0])
+                self.assertIn("lverage-report", problems[0])
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    self.assertEqual(report.main([str(run)]), 1)
+                self.assertIn("Permission denied", err.getvalue())
+            self.assertEqual((run / report.DEFAULT_NAME).read_text(encoding="utf-8"), "old")
+
+    def test_report_downloads_use_bom_crlf_and_a_kept_link(self):
+        html = report.build_report(FIXTURE)
+        self.assertIn('"\\ufeff" + lines.join("\\r\\n")', html)
+        self.assertIn("setTimeout(function () { URL.revokeObjectURL(url); }, 60000)", html)
+        self.assertIn("window.open(url", html)
+
+    def test_nickname_column_follows_gene_and_gene_stays_real(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp) / "run"
+            shutil.copytree(FIXTURE, run)
+            meta = json.loads((run / "metadata.json").read_text())
+            meta["gene_nicknames"] = {"GENE1": "Nick One"}
+            (run / "metadata.json").write_text(json.dumps(meta))
+            data = embedded_rows(report.build_report(run))
+            plain = embedded_rows(report.build_report(FIXTURE))
+        columns = data["columns"]
+        self.assertEqual(columns[columns.index("Gene") + 1], "Nickname")
+        self.assertIn("Nickname", data["table"])
+        first = dict(zip(columns, data["rows"][0]))
+        self.assertEqual((first["Gene"], first["Nickname"]), ("GENE1", "Nick One"))
+        self.assertEqual(dict(zip(columns, data["rows"][-1]))["Nickname"], "")
+        self.assertNotIn("Nickname", plain["columns"])             # older runs are unchanged
+
     def test_script_text_cannot_close_the_script_element(self):
         self.assertEqual(report._script_json({"a": "</script><b>"}), '{"a":"<\\/script><b>"}')
 
@@ -109,6 +174,20 @@ class ReportTests(unittest.TestCase):
             with contextlib.redirect_stderr(err):
                 self.assertEqual(report.main([str(run), "-o", str(Path(tmp) / "x.html")]), 1)
             self.assertIn("results_full.csv", err.getvalue())
+
+
+class GeneShownInScriptTests(unittest.TestCase):
+    def test_the_page_script_shows_nicknames_but_matches_and_names_files_by_gene(self):
+        html = report.build_report(FIXTURE)
+        self.assertIn('function geneShown(i) { return cell(i, "Nickname") || cell(i, "Gene"); }',
+                      html)
+        self.assertIn('esc(geneShown(chosen))', html)                  # side-panel title
+        self.assertIn('esc(geneShown(i)) + " \u00b7 row "', html)       # chips and picker
+        self.assertIn('var details = [geneShown(i),', html)            # comparison details
+        self.assertEqual(html.count('esc(geneShown(i))'), 2)
+        self.assertIn('if (kind === "q") return cell(i, "Gene") === value;', html)
+        self.assertIn('safe(cell(i, "Gene")) + "_"', html)             # file names: real id
+        self.assertNotIn('esc(cell(chosen, "Gene"))', html)
 
 
 if __name__ == "__main__":

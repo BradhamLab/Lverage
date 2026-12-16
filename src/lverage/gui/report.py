@@ -10,23 +10,24 @@ import argparse
 import base64
 from html import escape
 import json
-import os
 from pathlib import Path
 import sys
 
-from .bundle import (BASES, BundleError, MATRIX_ID_COLUMN, PFM_COLUMN, load_bundle,
-                     ordered_columns, parse_pfm)
+from .bundle import (BASES, BundleError, MATRIX_ID_COLUMN, NICKNAME_COLUMN, PFM_COLUMN,
+                     load_bundle, ordered_columns, parse_pfm)
 from .motif_formats import to_jaspar, to_matrix_csv, to_meme, to_transfac
 from .theme import load_logo_bytes
 from .circos import (
     GENE, MOTIF_CLASS, MOTIF_NAME, UNCLASSIFIED, circos_data, data_json, motif_classes)
 from .overview import infer_species
 from lverage.cli import RESULT_HEADERS
+from lverage.run_naming import write_text_atomically
 
 COMPONENT_DIR = Path(__file__).with_name("circos_component")
 # The table shows the compact results.csv columns plus the E-value, as in the viewer;
 # the CSV download keeps every column but the PFM.
-TABLE_COLUMNS = tuple(c for c in RESULT_HEADERS if c != PFM_COLUMN) + ("BLAST E-value",)
+TABLE_COLUMNS = (tuple(c for c in RESULT_HEADERS if c != PFM_COLUMN)
+                 + ("BLAST E-value", NICKNAME_COLUMN))
 SHORT_HEADERS = {"JASPAR Tool DBD Identity Ratio": "JASPAR IR",
                  "Global Alignment Identity Percent": "Global ID %"}
 DEFAULT_NAME = "lverage_report.html"
@@ -122,6 +123,8 @@ REPORT_JS = r"""
     return {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]; }); };
 
   function cell(i, name) { var k = col[name]; return k === undefined ? "" : (R.rows[i][k] || ""); }
+  // The gene as shown to the reader: its nickname when it has one. Matching and file names use the real id.
+  function geneShown(i) { return cell(i, "Nickname") || cell(i, "Gene"); }
   function matches(node, i) {
     var cut = node.indexOf(":"), kind = node.slice(0, cut), value = node.slice(cut + 1);
     if (kind === "q") return cell(i, "Gene") === value;
@@ -227,7 +230,7 @@ REPORT_JS = r"""
       return;
     }
     var mid = cell(chosen, "Motif Matrix ID"), m = window.LV_DATA.matrices[mid];
-    var title = esc(cell(chosen, "Gene")) + " · " + esc(cell(chosen, "BLAST Hit ID"));
+    var title = esc(geneShown(chosen)) + " · " + esc(cell(chosen, "BLAST Hit ID"));
     if (!mid || !m) {
       el.innerHTML = "<h3>" + title + "</h3><p class='lv-sub'>This row has no predicted motif.</p>";
       return;
@@ -271,14 +274,14 @@ REPORT_JS = r"""
     if (!compared.length) return;
     var chips = compared.map(function (i) {
       return "<label><input type='checkbox' data-show='" + i + "'" + (hiddenCmp[i] ? "" : " checked") + "> " +
-        esc(label(i)) + " · " + esc(cell(i, "Gene")) + " · row " + (i + 1) + "</label>";
+        esc(label(i)) + " · " + esc(geneShown(i)) + " · row " + (i + 1) + "</label>";
     }).join("");
     var shownRows = compared.filter(function (i) { return !hiddenCmp[i]; });
     var widest = 1;
     var lines = shownRows.map(function (i) {
       var mid = cell(i, "Motif Matrix ID"), n = window.LV_DATA.matrices[mid].p.length;
       widest = Math.max(widest, n);
-      var details = [cell(i, "Gene"), cell(i, "Ortholog Species"),
+      var details = [geneShown(i), cell(i, "Ortholog Species"),
         cell(i, "JASPAR Tool DBD Identity Ratio") ? "JASPAR IR " + cell(i, "JASPAR Tool DBD Identity Ratio") : "",
         cell(i, "Motif Class")].filter(Boolean).map(esc).join(" · ");
       return "<div class='lv-cmp-row'><div class='lv-cmp-label'><b>" + esc(label(i)) + "</b>" + details +
@@ -288,7 +291,7 @@ REPORT_JS = r"""
     for (var k = 1; k <= widest; k++) ticks += "<span style='width:" + COL_PX + "px'>" + k + "</span>";
     var ruler = "<div class='lv-cmp-row'><div class='lv-cmp-label'>Position</div><div class='lv-cmp-ticks'>" + ticks + "</div></div>";
     var options = compared.map(function (i, k) {
-      return "<option value='" + i + "'>" + esc(label(i)) + " · " + esc(cell(i, "Gene")) + " · row " + (i + 1) + "</option>";
+      return "<option value='" + i + "'>" + esc(label(i)) + " · " + esc(geneShown(i)) + " · row " + (i + 1) + "</option>";
     }).join("");
     var open = $("lv-mats") && $("lv-mats").open, pick = $("lv-mat-pick") ? $("lv-mat-pick").value : null;
     $("lv-compare-body").innerHTML =
@@ -310,17 +313,27 @@ REPORT_JS = r"""
     var mid = cell(+$("lv-mat-pick").value, "Motif Matrix ID");
     $("lv-mat-body").innerHTML = matTable(mid) + "<p class='lv-hint'>" + matKind(mid) + ".</p>";
   }
+  // Save a file: a hidden link kept in the page while it is clicked, the blob URL kept for a
+  // minute; if the browser ignores the download attribute or blocks the click, open the file in
+  // a new tab instead.
   function download(blob, name) {
-    var a = document.createElement("a");
-    a.href = URL.createObjectURL(blob); a.download = name;
-    document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+    var url = URL.createObjectURL(blob), a = document.createElement("a");
+    a.href = url; a.download = name; a.style.display = "none";
+    try {
+      if (!("download" in a)) throw new Error("download attribute not supported");
+      document.body.appendChild(a); a.click();
+    } catch (e) {
+      if (!window.open(url, "_blank")) window.location.href = url;
+    }
+    setTimeout(function () { if (a.parentNode) a.parentNode.removeChild(a); }, 100);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
   }
   function q(v) { v = String(v); return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
   function csv(list, name) {
     var lines = [R.columns.map(q).join(",")];
     list.forEach(function (i) { lines.push(R.rows[i].map(q).join(",")); });
-    download(new Blob([lines.join("\n") + "\n"], {type: "text/csv"}), name + ".csv");
+    // a byte order mark so Excel reads non-ASCII text as UTF-8, and \r\n line ends
+    download(new Blob(["\ufeff" + lines.join("\r\n") + "\r\n"], {type: "text/csv"}), name + ".csv");
   }
   // A plain .xlsx (no logos) written here, so the report needs no library or server:
   // an Office Open XML workbook is a zip of a few XML files, stored uncompressed.
@@ -418,7 +431,7 @@ REPORT_JS = r"""
       var cx = png.n * LOGO_COL_PX * EMU, cy = LOGO_PX * EMU, id = anchors.length + 2;
       anchors.push("<xdr:oneCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:colOff>" + 2 * EMU + "</xdr:colOff><xdr:row>" + (k + 1) +
         "</xdr:row><xdr:rowOff>" + 3 * EMU + "</xdr:rowOff></xdr:from><xdr:ext cx='" + cx + "' cy='" + cy + "'/><xdr:pic><xdr:nvPicPr>" +
-        "<xdr:cNvPr id='" + id + "' name='Logo " + xml(mid) + "'/><xdr:cNvPicPr><a:picLocks noChangeAspect='1'/></xdr:cNvPicPr></xdr:nvPicPr>" +
+        "<xdr:cNvPr id='" + id + "' name='Logo " + xml(String(mid).replace(/[^A-Za-z0-9._ -]/g, "_").slice(0, 40)) + "'/><xdr:cNvPicPr><a:picLocks noChangeAspect='1'/></xdr:cNvPicPr></xdr:nvPicPr>" +
         "<xdr:blipFill><a:blip r:embed='rId" + (mids.indexOf(mid) + 1) + "'/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr>" +
         "<a:xfrm><a:off x='0' y='0'/><a:ext cx='" + cx + "' cy='" + cy + "'/></a:xfrm><a:prstGeom prst='rect'><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:oneCellAnchor>");
     });
@@ -532,9 +545,13 @@ def _script_json(value):
 def _row_data(bundle):
     """Return the rows for the table: columns, values, species and motif class per row."""
     columns = [c for c in ordered_columns(bundle.full_columns) if c != PFM_COLUMN]
+    nicknames = bundle.gene_nicknames
+    if nicknames and GENE in columns:       # the real Gene column stays; Nickname follows it
+        columns.insert(columns.index(GENE) + 1, NICKNAME_COLUMN)
     classes = motif_classes(bundle.full_rows)
     rows, species, row_classes = [], [], []
     for row in bundle.full_rows:
+        row = {**row, NICKNAME_COLUMN: nicknames.get(str(row.get(GENE) or ""), "")}
         rows.append([str(row.get(c) or "") for c in columns])
         species.append(infer_species(str(row.get(GENE) or "")))
         name = str(row.get(MOTIF_NAME) or "").strip()
@@ -682,31 +699,67 @@ def build_report(run_dir):
     return head + "<body>\n" + intro + body + table + scripts + "</body>\n</html>\n"
 
 
-def refresh_report(run_dir):
+def write_report(run_dir, path=None):
+    """Build a run's HTML report and write it atomically.
+
+    The page goes to a new temporary file in the target folder and is then moved
+    into place, so a half-written report is never left and no fixed temporary name
+    is shared between runs.
+
+    Parameters
+    ----------
+    run_dir : str or pathlib.Path
+        The Lverage output folder (``~`` is expanded).
+    path : str or pathlib.Path, optional
+        The file to write; defaults to ``<run_dir>/lverage_report.html``.
+
+    Returns
+    -------
+    pathlib.Path
+        The file written.
+
+    Raises
+    ------
+    BundleError, ValueError
+        As for ``build_report``.
+    OSError
+        If the folder cannot be written (read-only, no permission, disk full).
+    """
+    run_dir = Path(run_dir).expanduser()
+    target = Path(path).expanduser() if path else run_dir / DEFAULT_NAME
+    write_text_atomically(target, build_report(run_dir))
+    return target
+
+
+def refresh_report(run_dir, problems=None):
     """Rewrite a run's existing HTML report, say after a rename so it has the new title.
 
     Does nothing if the run has no report. Never raises: the report is a convenience
     and can always be written again with ``lverage-report``.
+
+    Parameters
+    ----------
+    run_dir : str or pathlib.Path
+        The run folder.
+    problems : list of str, optional
+        If given, a sentence for the user is appended when the report could not be
+        rewritten (for example a read-only folder).
 
     Returns
     -------
     pathlib.Path or None
         The report path if it was rewritten.
     """
-    path = Path(run_dir) / DEFAULT_NAME
+    path = Path(run_dir).expanduser() / DEFAULT_NAME
     if not path.is_file():
         return None
-    temporary = Path(run_dir) / ("." + DEFAULT_NAME + ".tmp")
     try:
-        temporary.write_text(build_report(run_dir), encoding="utf-8")
-        os.replace(temporary, path)
-    except Exception:
-        try:
-            temporary.unlink()
-        except OSError:
-            pass
+        return write_report(run_dir)
+    except Exception as error:
+        if problems is not None:
+            problems.append(f"The HTML report was not updated: {error}. "
+                            f"Run lverage-report {run_dir} to write it again.")
         return None
-    return path
 
 
 def main(argv=None):
@@ -725,14 +778,12 @@ def main(argv=None):
     parser = argparse.ArgumentParser(
         prog="lverage-report",
         description="Write a run's interactive circos overview as one HTML file.")
-    parser.add_argument("run_dir", help="Lverage output folder with results_full.csv")
+    parser.add_argument("run_dir", help="Lverage output folder with results_full.csv (~ is expanded)")
     parser.add_argument("-o", "--output", default=None,
                         help=f"HTML file to write (default: <run_dir>/{DEFAULT_NAME})")
     args = parser.parse_args(argv)
-    out = Path(args.output) if args.output else Path(args.run_dir) / DEFAULT_NAME
     try:
-        html = build_report(args.run_dir)
-        out.write_text(html, encoding="utf-8")
+        out = write_report(args.run_dir, args.output)
     except (BundleError, ValueError, OSError) as error:
         print(f"lverage-report: {error}", file=sys.stderr)
         return 1

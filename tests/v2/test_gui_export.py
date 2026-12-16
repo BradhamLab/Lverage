@@ -1,6 +1,7 @@
 """Tests for column order, the E-value lookup, logo images and the Excel export."""
 
 import io
+import re
 import unittest
 import zipfile
 from pathlib import Path
@@ -90,6 +91,62 @@ class ExcelTests(unittest.TestCase):
                          sum(1 for r in rows if r.get("Motif Matrix ID")))
 
 
+class SheetNameTests(unittest.TestCase):
+    def test_names_are_valid_for_excel(self):
+        from lverage.gui.excel import SHEET_NAME_LIMIT, safe_sheet_name
+        for raw in ("Results", "a[b]c", "x:y*z?/\\w", "'quoted'", "", "   ", "é" * 50,
+                    "History", "a" * 31, "\x01\x02"):
+            with self.subTest(raw=raw):
+                name = safe_sheet_name(raw)
+                self.assertTrue(0 < len(name) <= SHEET_NAME_LIMIT)
+                self.assertFalse(set(name) & set("[]:*?/\\"))
+                self.assertEqual(name, name.strip().strip("'"))
+                self.assertTrue(name.isprintable())
+
+    def test_blank_names_and_exact_results(self):
+        from lverage.gui.excel import safe_sheet_name
+        self.assertEqual(safe_sheet_name("Results"), "Results")
+        self.assertEqual(safe_sheet_name(""), "Sheet")
+        self.assertEqual(safe_sheet_name("a/b"), "a_b")
+
+    def test_names_are_unique_ignoring_case_and_stay_short(self):
+        from lverage.gui.excel import safe_sheet_name
+        used = []
+        for raw in ("Results", "results", "RESULTS", "x" * 40, "x" * 40):
+            used.append(safe_sheet_name(raw, used))
+        self.assertEqual(len({u.casefold() for u in used}), len(used))
+        self.assertTrue(all(len(u) <= 31 for u in used))
+        self.assertEqual(used[:3], ["Results", "results_2", "RESULTS_3"])
+
+    def test_picture_names_are_plain(self):
+        from lverage.gui.excel import safe_image_name
+        self.assertEqual(safe_image_name("MA0001.1"), "logo_MA0001.1.png")
+        name = safe_image_name('{"A":[1,0],"C":"x/y"}' * 5)
+        self.assertRegex(name, r"^logo_[A-Za-z0-9._-]+\.png$")
+        self.assertLessEqual(len(name), 50)
+        self.assertEqual(safe_image_name(""), "logo_motif.png")
+
+
+@unittest.skipUnless(HAS_XLSX and HAS_PIL, "xlsxwriter or Pillow not installed")
+class WorkbookStructureTests(unittest.TestCase):
+    """No spreadsheet program is needed: every part of the zip must be well-formed XML."""
+
+    def test_every_part_parses_and_the_sheet_is_named_results(self):
+        import xml.dom.minidom
+        from lverage.gui.excel import rows_to_xlsx
+        bundle = load_bundle(FIXTURE)
+        data = rows_to_xlsx(bundle.full_rows, list(range(len(bundle.full_rows))),
+                            ordered_columns(bundle.full_columns))
+        book = zipfile.ZipFile(io.BytesIO(data))
+        self.assertIsNone(book.testzip())
+        for name in book.namelist():
+            if name.endswith((".xml", ".rels")):
+                xml.dom.minidom.parseString(book.read(name))
+        workbook = book.read("xl/workbook.xml").decode()
+        self.assertIn('<sheet name="Results"', workbook)
+        self.assertIn("[Content_Types].xml", book.namelist())
+
+
 class CompareTests(unittest.TestCase):
     def rows(self):
         long_pfm = '{"A":[10,0,0,5,1,1],"C":[0,10,0,5,1,1],"G":[0,0,10,0,1,8],"T":[0,0,0,0,7,0]}'
@@ -129,6 +186,32 @@ class FullscreenBarTests(unittest.TestCase):
             css = style_block(theme)
             self.assertIn('[class*="st-key-lv-tablewrap"]:has(button[aria-label="Close fullscreen"])', css)
             self.assertIn('[class*="st-key-lv-actions"] { position: fixed;', css)
+
+
+@unittest.skipUnless(HAS_XLSX and HAS_PIL, "xlsxwriter or Pillow not installed")
+class TextCellTests(unittest.TestCase):
+    def sheet_cells(self, rows, columns):
+        from lverage.gui.excel import rows_to_xlsx
+        data = rows_to_xlsx(rows, list(range(len(rows))), columns)
+        book = zipfile.ZipFile(io.BytesIO(data))
+        return (book.read("xl/worksheets/sheet1.xml").decode(),
+                book.read("xl/sharedStrings.xml").decode())
+
+    def test_text_that_looks_like_a_formula_or_number_stays_text(self):
+        rows = [{"Gene": "=SUM(A1:A2)", "Nickname": "0042",
+                 "Ortholog Species": "+1", "BLAST E-value": "1e-5",
+                 "Global Alignment Identity Percent": "88.5"}]
+        columns = ["Gene", "Nickname", "Ortholog Species", "BLAST E-value",
+                   "Global Alignment Identity Percent"]
+        sheet, strings = self.sheet_cells(rows, columns)
+        self.assertNotIn("<f>", sheet)
+        for text in ("=SUM(A1:A2)", "0042", "+1"):
+            self.assertIn(text, strings)
+        cells = re.findall(r'<c r="([A-Z]+)2"([^>]*)>', sheet)
+        kinds = {col: ('t="s"' in attrs) for col, attrs in cells}
+        self.assertTrue(kinds["B"] and kinds["C"] and kinds["D"])   # Gene, Nickname, Species
+        self.assertFalse(kinds["E"] or kinds["F"])                  # numbers stay numbers
+        self.assertIn("<v>88.5</v>", sheet)
 
 
 if __name__ == "__main__":

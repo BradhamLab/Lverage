@@ -10,8 +10,8 @@
     send("streamlit:setComponentValue", {value: value, dataType: "json"});
   };
 
-  // The plot follows the viewer's theme; its own light/dark button asks Streamlit to
-  // switch the whole viewer (circos.js), and the new theme then arrives here.
+  // The plot follows the theme Streamlit sends with each render. Its own light/dark button
+  // is hidden: each browser switches theme from Streamlit's menu (Settings > Theme).
   function themeOf(theme) {
     return theme && theme.base === "dark" ? "dark" : "light";
   }
@@ -35,6 +35,8 @@
     script.src = "circos.js";
     script.onload = function () {
       booted = true;
+      var themeButton = document.getElementById("theme");
+      if (themeButton) themeButton.hidden = true;
       window.__circos.setLogoColours(message.args.logo_colours);
     };
     document.body.appendChild(script);

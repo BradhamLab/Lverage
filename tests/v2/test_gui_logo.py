@@ -1,5 +1,6 @@
 import unittest
 import xml.etree.ElementTree as ET
+from unittest.mock import patch
 
 from lverage.gui.bundle import Pfm
 from lverage.gui.logo import COLOURS, logo_svg
@@ -49,3 +50,44 @@ class LogoTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PngFontFallbackTests(unittest.TestCase):
+    def pfm(self):
+        return Pfm(counts={"A": [10.0, 0.0], "C": [0.0, 10.0], "G": [0.0, 0.0], "T": [0.0, 0.0]})
+
+    def render(self):
+        from lverage.gui import logo
+        with patch.dict(logo._GLYPHS, clear=True):
+            return logo.circos_logo_png(self.pfm(), colors={"A": "#009E73", "C": "#0072B2",
+                                                            "G": "#E69F00", "T": "#D55E00"})
+
+    def assert_png(self, data):
+        self.assertTrue(data.startswith(b"\x89PNG\r\n\x1a\n"))
+        from PIL import Image
+        import io
+        image = Image.open(io.BytesIO(data))
+        image.load()
+        self.assertEqual(image.size[0], 72)
+
+    def test_png_renders_when_no_listed_font_is_installed(self):
+        from PIL import ImageFont
+        with patch.object(ImageFont, "truetype", side_effect=OSError("cannot open resource")):
+            self.assert_png(self.render())
+
+    def test_png_renders_when_pillow_cannot_scale_its_default_font(self):
+        from PIL import ImageFont
+        real = ImageFont.load_default
+
+        def load_default(size=None):
+            if size is not None:
+                raise TypeError("load_default() takes no arguments")
+            return real()
+        with patch.object(ImageFont, "truetype", side_effect=OSError("none")), \
+                patch.object(ImageFont, "load_default", load_default):
+            self.assert_png(self.render())
+
+    def test_png_renders_when_text_drawing_fails_altogether(self):
+        from PIL import ImageDraw
+        with patch.object(ImageDraw.ImageDraw, "text", side_effect=OSError("no freetype")):
+            self.assert_png(self.render())
