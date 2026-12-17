@@ -31,11 +31,49 @@ DARK_THEME = {
     "textColor": "#E6EEEC",
 }
 
+# One font everywhere, the same system font stack as the circos plot (San Francisco on
+# macOS, Segoe UI on Windows), and one heading scale: page title, section, sub-section.
+FONT_STACK = ("-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica Neue, "
+              "Arial, sans-serif")
+TYPOGRAPHY = {
+    "theme.font": FONT_STACK,
+    "theme.headingFont": FONT_STACK,
+    "theme.headingFontSizes": ["2rem", "1.45rem", "1.15rem", "1rem", "0.95rem", "0.9rem"],
+    "theme.headingFontWeights": [700, 650, 600, 600, 600, 600],
+}
+
 # Sequence-logo base colours. Okabe-Ito is safe for the common kinds of colour blindness.
 COLOURBLIND_SAFE = {"A": "#009E73", "C": "#0072B2", "G": "#E69F00", "T": "#D55E00"}
 CLASSIC = dict(COLOURS)
 LOGO_SCHEMES = {"Colour-blind safe": COLOURBLIND_SAFE, "Classic": CLASSIC}
 DEFAULT_LOGO_SCHEME = "Colour-blind safe"
+# Brighter letters for logos on a dark background, as on the circos plot. Schemes not
+# listed here use the same colours in both themes.
+DARK_LOGO_SCHEMES = {"Colour-blind safe": {"A": "#00C795", "C": "#5FB4F0", "G": "#F0A800",
+                                           "T": "#F07C3C"}}
+# Logo card colours (background, border, text), matching the circos plot's logo boxes.
+LOGO_CARD = {"light": ("#FFFFFF", "#E6E6E6", "#555555"),
+             "dark": ("#0C0C0C", "#4D4D4D", "#D0D0D0")}
+
+
+def logo_colours_for(scheme, theme_type):
+    """Return the letter colours for a logo scheme in the light or dark theme.
+
+    Parameters
+    ----------
+    scheme : str
+        A key of ``LOGO_SCHEMES``.
+    theme_type : str
+        ``"light"`` or ``"dark"``.
+
+    Returns
+    -------
+    dict of str to str
+        Colour for each of A, C, G and T.
+    """
+    if theme_type == "dark" and scheme in DARK_LOGO_SCHEMES:
+        return DARK_LOGO_SCHEMES[scheme]
+    return LOGO_SCHEMES[scheme]
 
 # Chart colours, derived from PALETTE plus neutrals tinted toward it. The dark variants
 # are lightened so that every species colour reaches 3:1 against the dark background.
@@ -137,6 +175,28 @@ def theme_flags():
     return flags
 
 
+def theme_options(theme_type):
+    """Return the Streamlit config options that show the whole viewer in one theme.
+
+    Parameters
+    ----------
+    theme_type : str
+        ``"light"`` or ``"dark"``.
+
+    Returns
+    -------
+    dict
+        Option name to value: ``theme.base`` and both the ``theme.light.*`` and
+        ``theme.dark.*`` colours, so the choice wins over the system preference.
+    """
+    values = DARK_THEME if theme_type == "dark" else LIGHT_THEME
+    options = {"theme.base": "dark" if theme_type == "dark" else "light"}
+    for mode in ("light", "dark"):
+        for name, value in values.items():
+            options[f"theme.{mode}.{name}"] = value
+    return options
+
+
 def load_logo_bytes():
     """Return the Lverage logo image bytes, or ``None`` if it is not available.
 
@@ -152,11 +212,39 @@ def load_logo_bytes():
 
 
 STYLE_CSS = """
+[data-testid="stMainBlockContainer"] { padding: 3rem 1.25rem 1rem; max-width: none; }
+[data-testid="stMainBlockContainer"] h1 { padding: 0 0 0.25rem; }
+[data-testid="stMainBlockContainer"] h2 { padding: 1rem 0 0.25rem; }
+[data-testid="stMainBlockContainer"] h3 { padding: 0.25rem 0 0.4rem; }
+/* Top bar: a band in the tan of the Lverage logo, with dark text and bold control titles. */
+.st-key-lv-topbar { background: #A9A99A; border-radius: 12px; padding: 14px 20px 16px;
+  margin-bottom: 0.5rem; }
+.st-key-lv-topbar h1, .st-key-lv-topbar [data-testid="stCaptionContainer"],
+.st-key-lv-topbar [data-testid="stCaptionContainer"] p { color: #1F2A2E; }
+.st-key-lv-topbar [data-testid="stCaptionContainer"] { opacity: 0.9; }
+.st-key-lv-topbar [data-testid="stWidgetLabel"] p, .st-key-lv-topbar .lv-label {
+  color: #1F2A2E; font-weight: 700; font-size: 0.95rem; }
+/* Motif comparison: logos stacked on one position scale. */
+.lv-cmp { border: 1px solid; border-radius: 8px; padding: 10px 14px; overflow-x: auto;
+  forced-color-adjust: none; }
+.lv-cmp-row { display: grid; grid-template-columns: 230px max-content; align-items: center;
+  gap: 14px; padding: 6px 0; border-bottom: 1px solid color-mix(in srgb, currentColor 15%, transparent); }
+.lv-cmp-row:last-child { border-bottom: 0; }
+.lv-cmp-label { font-size: 0.85rem; line-height: 1.35; }
+.lv-cmp-label b { display: block; font-size: 0.95rem; }
+.lv-cmp-ruler { padding: 0 0 2px; }
+.lv-cmp-ticks { display: flex; font-size: 0.75rem; font-variant-numeric: tabular-nums; }
+.lv-cmp-note { font-size: 0.85rem; margin: 0.35rem 0 0; }
+.lv-cmp-ticks span { text-align: center; }
+.lv-label { margin: 0 0 0.25rem; line-height: 1.6; }
+.st-key-lv-topbar [data-testid="stMarkdownContainer"]:has(.lv-label) { margin-bottom: -0.75rem; }
 .lv-footer { margin-top: 2rem; padding-top: 0.75rem; font-size: 0.8rem; line-height: 1.5;
   border-top: 1px solid color-mix(in srgb, currentColor 25%, transparent); }
 .lv-footer p { margin: 0 0 0.25rem 0; opacity: 0.8; }
 .lv-logo-card { background: #FFFFFF; color: #333333; border-radius: 10px; padding: 8px 10px;
   border: 1px solid #D5DDDC; forced-color-adjust: none; }
+.lv-logo-card.lv-logo-circos { border-radius: 8px; padding: 12px 14px; max-width: 560px; }
+.lv-logo-circos .lv-logo-cap { font-size: 12px; margin-top: 6px; }
 .st-key-lv-sidebar-logo img { background: #FFFFFF; border-radius: 10px; padding: 8px 10px;
   box-sizing: border-box; forced-color-adjust: none; }
 @media (prefers-contrast: more) {
@@ -169,8 +257,6 @@ STYLE_CSS = """
     opacity: 1; border-color: CanvasText; }
   .lv-footer a { color: LinkText; }
 }
-.lv-fig-title { margin: 0.25rem 0 0.15rem 0; font-weight: 600; letter-spacing: 0.01em; }
-.lv-fig-title .lv-fig-no { opacity: 0.7; font-weight: 500; margin-right: 0.6em; }
 .lv-fig svg { display: block; width: 100%; height: auto; }
 .lv-num { font-variant-numeric: tabular-nums; }
 .lv-ledger { overflow-x: auto; }
@@ -195,15 +281,56 @@ STYLE_CSS = """
 """
 
 
-def style_block():
+# In the dark theme the primary colour is the light seafoam, so the text on it (chips
+# in multiselects, primary buttons) must be dark, not Streamlit's default white.
+DARK_ON_PRIMARY_CSS = """
+[data-baseweb="tag"], [data-baseweb="tag"] span, [data-baseweb="tag"] svg {
+  color: #0F1E22 !important; fill: #0F1E22 !important; }
+[data-testid="stBaseButton-primary"], [data-testid="stBaseButton-primary"] p {
+  color: #0F1E22 !important; }
+"""
+
+
+# A table shown full screen covers the page, buttons included. While it is (its toolbar
+# then has "Close fullscreen"), the table leaves room at the bottom and its button bar
+# (Add to Comparison, ticked downloads) is pinned there, above the full-screen frame.
+FULLSCREEN_BAR_HEIGHT = 72
+_FULLSCREEN = '[class*="st-key-lv-tablewrap"]:has(button[aria-label="Close fullscreen"])'
+
+
+def fullscreen_bar_css(background, border):
+    """Return the CSS that keeps a table's buttons on screen while it is full screen."""
+    return (
+        f'{_FULLSCREEN} [data-testid="stFullScreenFrame"]:has(button[aria-label="Close fullscreen"]) '
+        f"{{ padding-bottom: {FULLSCREEN_BAR_HEIGHT + 8}px !important; }}"
+        f'{_FULLSCREEN} [class*="st-key-lv-actions"] {{ position: fixed; left: 0; right: 0; '
+        f"bottom: 0; z-index: 1000100; height: {FULLSCREEN_BAR_HEIGHT}px; box-sizing: border-box; "
+        f"padding: 12px 24px; background: {background}; border-top: 1px solid {border}; "
+        "display: flex; align-items: center; }"
+        f'{_FULLSCREEN} [class*="st-key-lv-actions"] > div {{ width: 100%; }}'
+    )
+
+
+def style_block(theme_type="light"):
     """Return the ``<style>`` element for the footer, logo card and accessibility rules.
+
+    Parameters
+    ----------
+    theme_type : str, optional
+        ``"light"`` or ``"dark"``; the dark theme also gets dark text on the primary
+        colour.
 
     Returns
     -------
     str
         HTML for one ``<style>`` element.
     """
-    return f"<style>{STYLE_CSS}</style>"
+    extra = DARK_ON_PRIMARY_CSS if theme_type == "dark" else ""
+    if theme_type == "dark":
+        extra += fullscreen_bar_css(DARK_THEME["backgroundColor"], "#2E4A50")
+    else:
+        extra += fullscreen_bar_css(LIGHT_THEME["backgroundColor"], "#D5DEDC")
+    return f"<style>{STYLE_CSS}{extra}</style>"
 
 
 def footer_html():
