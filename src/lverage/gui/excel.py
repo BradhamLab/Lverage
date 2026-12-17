@@ -1,14 +1,72 @@
 """Excel export of result rows, with each row's motif logo as a picture (no streamlit)."""
 
 import io
+import re
 
-from .bundle import MATRIX_ID_COLUMN, PFM_COLUMN, parse_pfm
+from .bundle import MATRIX_ID_COLUMN, PFM_COLUMN, parse_number, parse_pfm
 from .logo import circos_logo_png
 
 LOGO_HEADER = "Motif Logo"
 _ROW_HEIGHT = 34          # points
 _LOGO_HEIGHT = 40         # pixels, drawn at twice this and shown at half size
 _LOGO_COLUMN = 18         # pixels per motif position
+
+
+SHEET_NAME_LIMIT = 31
+_SHEET_BAD = re.compile(r"[\[\]:*?/\\\x00-\x1f]")
+
+
+def safe_sheet_name(name, used=()):
+    """Return a valid Excel sheet name: at most 31 characters, unique and not blank.
+
+    The characters ``[ ] : * ? / \\`` and control characters are replaced by ``_``,
+    and apostrophes at either end are removed. A name that is blank gets ``Sheet``;
+    one already in ``used`` (compared ignoring case) gets a numeric suffix.
+
+    Parameters
+    ----------
+    name : str
+        The wanted name.
+    used : iterable of str, optional
+        Names already in the workbook.
+
+    Returns
+    -------
+    str
+        The name to use.
+    """
+    taken = {u.casefold() for u in used}
+    base = _SHEET_BAD.sub("_", str(name)).strip().strip("'").strip()[:SHEET_NAME_LIMIT]
+    base = base or "Sheet"
+    candidate, number = base, 1
+    while candidate.casefold() in taken:
+        number += 1
+        suffix = f"_{number}"
+        candidate = base[:SHEET_NAME_LIMIT - len(suffix)] + suffix
+    return candidate
+
+
+def safe_image_name(key):
+    """Return a picture name for a workbook: letters, digits, ``.``, ``_``, ``-``, at most 40."""
+    return "logo_" + (re.sub(r"[^A-Za-z0-9._-]", "_", str(key))[:35] or "motif") + ".png"
+
+
+# Only these columns hold numbers; every other cell is written as text, so a gene called
+# "=SUM(A1)" stays text and "0042" keeps its zeros.
+NUMERIC_COLUMNS = frozenset([
+    "Global Alignment Identity Percent", "JASPAR Tool DBD Identity Ratio",
+    "BLAST E-value", "BLAST Identity Ratio", "BLAST Identity Percent",
+    "Query Coverage Ratio", "Query Coverage Percent"])
+
+
+def _write_cell(sheet, line, position, column, value):
+    """Write one cell: a number in a numeric column when it parses, else always a string."""
+    if column in NUMERIC_COLUMNS:
+        number = parse_number(value)
+        if number is not None:
+            sheet.write_number(line, position, number)
+            return
+    sheet.write_string(line, position, str(value))
 
 
 def rows_to_xlsx(rows, indices, columns, colours=None):
@@ -36,7 +94,7 @@ def rows_to_xlsx(rows, indices, columns, colours=None):
     buffer = io.BytesIO()
     book = xlsxwriter.Workbook(buffer, {"in_memory": True, "strings_to_numbers": True,
                                         "strings_to_urls": False})
-    sheet = book.add_worksheet("Results")
+    sheet = book.add_worksheet(safe_sheet_name("Results"))
     bold = book.add_format({"bold": True, "bg_color": "#EEF5F4", "border": 1,
                             "valign": "vcenter"})
     middle = book.add_format({"valign": "vcenter"})
@@ -48,7 +106,7 @@ def rows_to_xlsx(rows, indices, columns, colours=None):
         row = rows[index]
         sheet.set_row(line, _ROW_HEIGHT, middle)
         for position, column in enumerate(columns, start=1):
-            sheet.write(line, position, row.get(column, "") or "")
+            _write_cell(sheet, line, position, column, row.get(column, "") or "")
         key = row.get(MATRIX_ID_COLUMN) or row.get(PFM_COLUMN) or ""
         if not key:
             continue
@@ -64,7 +122,7 @@ def rows_to_xlsx(rows, indices, columns, colours=None):
             continue
         data, width = pictures[key]
         widest = max(widest, width)
-        sheet.insert_image(line, 0, f"logo_{key}.png",
+        sheet.insert_image(line, 0, safe_image_name(key),
                            {"image_data": io.BytesIO(data), "x_scale": 0.5, "y_scale": 0.5,
                             "x_offset": 2, "y_offset": 3, "object_position": 1})
     sheet.set_column(0, 0, max(12, widest * _LOGO_COLUMN / 7 + 2))

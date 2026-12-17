@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 import getpass
 import json
 import os
+import stat
 from pathlib import Path
 import re
 import tempfile
@@ -212,6 +213,27 @@ def _write_metadata(run_dir, metadata=None, text=None):
     write_text_atomically(Path(run_dir) / METADATA_NAME, text)
 
 
+def _match_mode(descriptor, path):
+    """Give the temporary file the target's mode, or the normal new-file mode.
+
+    ``mkstemp`` creates files readable only by their owner; a report or metadata
+    file should instead keep its existing permissions, or get ``0o666`` minus the
+    umask like any other new file. Skipped where ``fchmod`` does not exist.
+    """
+    if not hasattr(os, "fchmod"):
+        return
+    try:
+        mode = stat.S_IMODE(os.stat(path).st_mode)
+    except OSError:
+        previous = os.umask(0)
+        os.umask(previous)
+        mode = 0o666 & ~previous
+    try:
+        os.fchmod(descriptor, mode)
+    except OSError:
+        pass
+
+
 def write_text_atomically(path, text):
     """Write ``text`` to ``path`` through a new temporary file in the same folder.
 
@@ -233,12 +255,38 @@ def write_text_atomically(path, text):
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
+            _match_mode(handle.fileno(), path)
         os.replace(name, path)
     finally:
         try:
             os.unlink(name)
         except OSError:
             pass
+
+
+def describe_os_error(error, action):
+    """Return a plain sentence for a file system error, for display to the user.
+
+    Parameters
+    ----------
+    error : OSError or ValueError
+        What went wrong.
+    action : str
+        What was being done, such as ``"rename the run folder"``.
+
+    Returns
+    -------
+    str
+        For a permission problem (a read-only folder, or on Windows a file that is open
+        in another program) an explanation with what to do; otherwise the error text.
+    """
+    if isinstance(error, PermissionError):
+        return (f"Could not {action}: permission was denied. The folder may be read-only, "
+                "or a file in it may be open in another program (close it and try again). "
+                f"({error})")
+    if isinstance(error, OSError):
+        return f"Could not {action}: {error}"
+    return str(error)
 
 
 def rename_run(run_dir, new_name):

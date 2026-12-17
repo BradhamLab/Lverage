@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 
 from lverage.cli import ERROR_HEADERS, FULL_RESULT_HEADERS, RESULT_HEADERS
+from lverage.gene_nicknames import clean_nicknames, display_name  # noqa: F401 (re-exported)
 
 EXPECTED_FILES = ("results.csv", "errors.csv", "metadata.json")
 PFM_COLUMN = "Motif PFM JSON"
@@ -50,6 +51,8 @@ class Bundle:
         Names of expected files that are absent.
     warnings : list of str
         Non-fatal problems found while loading.
+    gene_nicknames : dict of str to str
+        Nickname by gene from ``metadata.json``; empty for runs without nicknames.
     """
 
     path: Path
@@ -62,6 +65,7 @@ class Bundle:
     metadata: dict = field(default_factory=dict)
     missing: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
+    gene_nicknames: dict = field(default_factory=dict)
 
     @property
     def has_full(self):
@@ -147,7 +151,7 @@ def find_runs(path):
         and unreadable subfolders are skipped. Empty if ``path`` is not a
         folder, is itself a run folder, or cannot be listed.
     """
-    path = Path(path)
+    path = Path(path).expanduser()
     if not path.is_dir() or is_run_folder(path):
         return []
     try:
@@ -178,7 +182,7 @@ def load_bundle(path):
     BundleError
         If ``path`` is not a folder or holds none of the expected files.
     """
-    path = Path(path)
+    path = Path(path).expanduser()
     if not path.is_dir():
         raise BundleError(f"Not a directory: {path}")
     if not is_run_folder(path):
@@ -201,6 +205,7 @@ def load_bundle(path):
             data = json.loads((path / "metadata.json").read_text(encoding="utf-8-sig"))
             if isinstance(data, dict):
                 bundle.metadata = data
+                bundle.gene_nicknames = clean_nicknames(data.get("gene_nicknames"))
             else:
                 bundle.warnings.append("metadata.json is not a JSON object.")
         except (json.JSONDecodeError, UnicodeDecodeError) as error:
@@ -307,8 +312,12 @@ def parse_number(value):
     return number if math.isfinite(number) else None
 
 
+NICKNAME_COLUMN = "Nickname"
+
+
 def filter_rows(rows, *, genes=None, column=None, text="", motif_only=False,
-                motif_column=PFM_COLUMN):
+                motif_column=PFM_COLUMN, nicknames=None, species=None, species_column=None,
+                pfams=None, pfam_column=None):
     """Select rows by gene, text and motif presence.
 
     Parameters
@@ -327,6 +336,15 @@ def filter_rows(rows, *, genes=None, column=None, text="", motif_only=False,
         The column that must be non-blank for a row to count as having a motif:
         ``Motif PFM JSON`` for ``results.csv``, ``Motif Matrix ID`` for
         ``results_full.csv``.
+    nicknames : mapping of str to str, optional
+        Nickname by gene. A search of every column, of ``Gene`` or of ``Nickname``
+        then also matches the row's nickname.
+    species, pfams : collection of str, optional
+        Keep only rows whose ``species_column`` / ``pfam_column`` value is listed;
+        an empty cell is listed as ``(none)`` (see ``facet_value``). Empty or
+        ``None`` keeps all. A filter with no column given is ignored.
+    species_column, pfam_column : str, optional
+        The columns the ``species`` and ``pfams`` filters read.
 
     Returns
     -------
@@ -334,22 +352,52 @@ def filter_rows(rows, *, genes=None, column=None, text="", motif_only=False,
         Indices into ``rows`` of the kept rows, in order.
     """
     genes = set(genes) if genes else None
+    species = set(species) if species and species_column else None
+    pfams = set(pfams) if pfams and pfam_column else None
     needle = (text or "").lower()
     kept = []
     for index, row in enumerate(rows):
         if genes is not None and row.get("Gene", "") not in genes:
             continue
+        if species is not None and facet_value(row, species_column) not in species:
+            continue
+        if pfams is not None and facet_value(row, pfam_column) not in pfams:
+            continue
         if motif_only and not (row.get(motif_column) or "").strip():
             continue
         if needle:
+            nickname = (nicknames or {}).get(row.get("Gene", ""), "")
             if column is None:
-                haystack = [str(v) for v in row.values()]
+                haystack = [str(v) for v in row.values()] + [nickname]
+            elif column in ("Gene", NICKNAME_COLUMN):
+                haystack = [str(row.get(column, "")), nickname]
             else:
                 haystack = [str(row.get(column, ""))]
             if not any(needle in cell.lower() for cell in haystack):
                 continue
         kept.append(index)
     return kept
+
+
+NONE_LABEL = "(none)"
+
+
+def facet_value(row, column):
+    """Return a row's value in a facet column, with an empty cell shown as ``(none)``.
+
+    Parameters
+    ----------
+    row : dict
+        A table row.
+    column : str
+        The facet column, such as ``Ortholog Species``.
+
+    Returns
+    -------
+    str
+        The trimmed cell, or ``(none)`` when it is blank.
+    """
+    return str(row.get(column) or "").strip() or NONE_LABEL
 
 
 def numeric_extent(rows, column):
@@ -427,7 +475,34 @@ def filter_numeric(rows, indices, ranges=None, extents=None, *, max_column=None,
     return kept
 
 
-def rows_to_csv(rows, indices, columns):
+def with_nickname_column(rows, columns, nicknames):
+    """Add a ``Nickname`` column right after ``Gene``, when the run has nicknames.
+
+    Parameters
+    ----------
+    rows : list of dict
+        Table rows.
+    columns : sequence of str
+        Their columns.
+    nicknames : mapping of str to str, or None
+        Nickname by gene.
+
+    Returns
+    -------
+    tuple of (list of dict, list of str)
+        New rows and columns, with the real ``Gene`` kept; unchanged (the same row
+        list) when there are no nicknames, no ``Gene`` column, or a ``Nickname``
+        column already.
+    """
+    columns = list(columns)
+    if not nicknames or "Gene" not in columns or NICKNAME_COLUMN in columns:
+        return rows, columns
+    columns.insert(columns.index("Gene") + 1, NICKNAME_COLUMN)
+    return ([{**row, NICKNAME_COLUMN: nicknames.get(row.get("Gene", ""), "")}
+             for row in rows], columns)
+
+
+def rows_to_csv(rows, indices, columns, *, lineterminator="\n"):
     """Serialise chosen rows as CSV text.
 
     Parameters
@@ -438,20 +513,40 @@ def rows_to_csv(rows, indices, columns):
         Indices into ``rows`` to write, in order.
     columns : sequence of str
         Header and column order.
+    lineterminator : str, optional
+        Line ending; ``\\n`` by default.
 
     Returns
     -------
     str
-        CSV with a header line, ``\\n`` line endings and every cell quoted as
-        needed.
+        CSV with a header line and every cell quoted as needed.
     """
     import io
-    buffer = io.StringIO()
-    writer = csv.writer(buffer, lineterminator="\n")
+    buffer = io.StringIO(newline="")
+    writer = csv.writer(buffer, lineterminator=lineterminator)
     writer.writerow(columns)
     for index in indices:
         writer.writerow([rows[index].get(c, "") for c in columns])
     return buffer.getvalue()
+
+
+def rows_to_csv_bytes(rows, indices, columns):
+    """Serialise chosen rows as a CSV download: UTF-8 with a byte order mark, ``\\r\\n`` lines.
+
+    The mark lets Excel open non-ASCII text correctly. Use this for download buttons
+    only; files the pipeline writes to disk are not changed.
+
+    Parameters
+    ----------
+    rows, indices, columns
+        As for ``rows_to_csv``.
+
+    Returns
+    -------
+    bytes
+        The file's bytes.
+    """
+    return rows_to_csv(rows, indices, columns, lineterminator="\r\n").encode("utf-8-sig")
 
 
 def selected_row_index(selected_positions, filtered_indices, selected_cells=()):
@@ -544,7 +639,7 @@ def resolve_output_dir(argv, env):
 
 # Columns shown first in the results tables, in this order; the rest follow in file order.
 LEADING_COLUMNS = (
-    "Gene", "Motif Name", "JASPAR Tool DBD Identity Ratio", "Ortholog Species",
+    "Gene", "Nickname", "Motif Name", "JASPAR Tool DBD Identity Ratio", "Ortholog Species",
     "Hit Pfam Name", "Query Pfam Name", "Global Alignment Identity Percent",
     "BLAST E-value")
 _EVALUE = "BLAST E-value"

@@ -323,5 +323,47 @@ class BlockReasonTests(RunFolderCase):
                          "Submitted by alice; only they can rename this run.")
 
 
+class AtomicWriteModeTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+
+    def current_umask(self):
+        previous = os.umask(0)
+        os.umask(previous)
+        return previous
+
+    @unittest.skipUnless(hasattr(os, "fchmod"), "needs os.fchmod")
+    def test_a_new_file_gets_the_normal_mode_not_owner_only(self):
+        from lverage.run_naming import write_text_atomically
+        target = self.root / "new.html"
+        write_text_atomically(target, "x")
+        self.assertEqual(target.stat().st_mode & 0o777, 0o666 & ~self.current_umask())
+
+    @unittest.skipUnless(hasattr(os, "fchmod"), "needs os.fchmod")
+    def test_an_existing_file_keeps_its_mode(self):
+        from lverage.run_naming import write_text_atomically
+        target = self.root / "old.html"
+        target.write_text("old")
+        os.chmod(target, 0o640)
+        write_text_atomically(target, "new")
+        self.assertEqual(target.read_text(), "new")
+        self.assertEqual(target.stat().st_mode & 0o777, 0o640)
+
+    def test_it_still_writes_where_fchmod_is_missing(self):
+        from lverage.run_naming import write_text_atomically
+        target = self.root / "win.html"
+        with patch("lverage.run_naming.os") as fake_os:
+            fake_os.fchmod = None
+            del fake_os.fchmod
+            fake_os.fdopen = os.fdopen
+            fake_os.fsync = os.fsync
+            fake_os.replace = os.replace
+            fake_os.unlink = os.unlink
+            write_text_atomically(target, "ok")
+        self.assertEqual(target.read_text(), "ok")
+
+
 if __name__ == "__main__":
     unittest.main()

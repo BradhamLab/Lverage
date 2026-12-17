@@ -9,6 +9,7 @@ import json
 
 import numpy as np
 
+from ..gene_nicknames import display_name
 from .bundle import BASES, MATRIX_ID_COLUMN, PFM_COLUMN, parse_number, parse_pfm
 from .overview import (
     DEFAULT_SPECIES, SPECIES_PREFIXES, gene_order, identity_threshold_percent, infer_species)
@@ -146,7 +147,9 @@ def circos_data(bundle):
     Parameters
     ----------
     bundle : Bundle
-        The loaded run. Only ``results_full.csv`` is used.
+        The loaded run. Only ``results_full.csv`` is used. A gene's nickname (from
+        ``bundle.gene_nicknames``) replaces its unprefixed name as the label on the
+        plot; ids, families and species keep using the real gene name.
 
     Returns
     -------
@@ -157,6 +160,7 @@ def circos_data(bundle):
     if not bundle.has_full:
         return None
     rows = bundle.full_rows
+    nicknames = getattr(bundle, "gene_nicknames", None) or {}
     threshold = identity_threshold_percent(bundle) or DEFAULT_THRESHOLD
     hits = [r for r in rows if _text(r, MATRIX_ID_COLUMN) and _text(r, MOTIF_NAME)]
     genes = gene_order(bundle)
@@ -197,7 +201,9 @@ def circos_data(bundle):
                               f"{threshold:g}% threshold")
                 else:
                     reason = "no DBD alignment"
-            short = short_name(gene)
+            # The plot shows the nickname where there is one; ``id``, ``family`` and the
+            # species still come from the real gene name.
+            short = nicknames.get(gene) or short_name(gene)
             queries.append(dict(
                 id=gene, org=org, family=family_of(gene), short=short,
                 label=f"{org} {short}",
@@ -289,7 +295,7 @@ def circos_data(bundle):
             if gene == human:
                 continue
             vs_human[gene] = dict(
-                human=human,
+                human=nicknames.get(human) or human,
                 name=_jaccard(names_of.get(human, set()), names_of.get(gene, set())),
                 cls=_jaccard(classes_of.get(human, set()), classes_of.get(gene, set())),
                 pfm=_set_similarity(sorted(mids_of.get(human, ())),
@@ -374,10 +380,25 @@ def selection_indices(rows, pins, classes=None):
                    for test in tests)]
 
 
-def describe_pin(pin):
-    """Return a short human-readable label for a circos pin."""
+def describe_pin(pin, nicknames=None):
+    """Return a short human-readable label for a circos pin.
+
+    Parameters
+    ----------
+    pin : str
+        A node id (``q:gene``, ``L:species``, ``m:motif``, ``R:class``) or a ribbon key.
+    nicknames : dict of str to str, optional
+        Gene nicknames; a ``q:`` gene is shown by its nickname when it has one.
+
+    Returns
+    -------
+    str
+        For example ``gene Eyeless`` or ``species Homo sapiens → class bHLH``.
+    """
     def one(node):
         kind, _, value = node.partition(":")
+        if kind == "q":
+            value = display_name(value, nicknames)
         return {"q": "gene", "L": "species", "m": "motif", "R": "class"}.get(
             kind, "item") + " " + value
     if RIBBON_SEP in pin:

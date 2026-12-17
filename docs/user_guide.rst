@@ -525,6 +525,19 @@ module: NaN, infinity, out-of-range values and wrong types (including
 an error that names the parameter and the rejected value. In the Python API
 every such value raises ``ValueError``.
 
+Gene nicknames
+--------------
+
+``--gene-nicknames FILE`` gives genes short display names. ``FILE`` is a CSV or TSV
+with one ``gene,nickname`` pair per line; a ``gene,nickname`` header row is
+optional. Every gene must be one of the input genes and appear once. A nickname
+has 1 to 60 characters, no control characters, and is unique ignoring case. The
+file is validated before any work starts (an invalid file stops the run with a
+message that names the line) and is copied to ``gene_nicknames.csv`` in the run
+folder; ``metadata.json`` records the nicknames under ``gene_nicknames``. The viewer
+and the HTML report show a Nickname column after Gene and use nicknames in plot
+labels. Filters, ticks and downloads still identify genes by their real names.
+
 Naming and renaming runs
 ------------------------
 

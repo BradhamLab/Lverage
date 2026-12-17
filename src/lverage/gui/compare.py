@@ -31,7 +31,7 @@ def compare_entry(row, index):
     matrix_id = (row.get(MATRIX_ID_COLUMN) or "").strip()
     name = (row.get("Motif Name") or "").strip()
     title = " ".join(dict.fromkeys(t for t in (matrix_id, name) if t)) or "Motif"
-    gene = (row.get("Gene") or "").strip()
+    gene = (row.get("Nickname") or row.get("Gene") or "").strip()
     return {"row": dict(row), "index": index,
             "label": f"{title} · {gene} · row {index + 1}" if gene else f"{title} · row {index + 1}"}
 
@@ -94,7 +94,7 @@ def comparison_html(entries, colours=None, card=("#FFFFFF", "#E6E6E6", "#555555"
             continue
         widest = max(widest, pfm.width)
         details = " · ".join(esc(v) for v in (
-            row.get("Gene"), row.get("Ortholog Species"),
+            row.get("Nickname") or row.get("Gene"), row.get("Ortholog Species"),
             f"JASPAR IR {row.get('JASPAR Tool DBD Identity Ratio')}"
             if row.get("JASPAR Tool DBD Identity Ratio") else "",
             row.get("Motif Class")) if v)

@@ -2,6 +2,7 @@ import csv
 import importlib.util
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -51,7 +52,11 @@ def table_state(at):
 
 
 def headings(at):
-    return [m.value for m in at.markdown if m.value.startswith("**")]
+    """Titles of the shown motif: bold headings (circos tables) and All Results' panel."""
+    out = [m.value for m in at.markdown if m.value.startswith("**")]
+    out += [re.sub(r"<[^>]+>", " ", m.value) for m in at.markdown
+            if 'class="lv-sel-name"' in m.value]
+    return out
 
 
 @unittest.skipUnless(HAS_STREAMLIT, "streamlit not installed")
@@ -74,16 +79,22 @@ class AppTests(unittest.TestCase):
         self.assertEqual(len(at.exception), 0)
         self.assertEqual([t.label for t in at.tabs],
                          ["Overview", "Comparisons", "All Results", "Errors", "Run Info"])
-        self.assertTrue(any("5 of 5 rows" in m.value for m in at.tabs[2].markdown))
+        self.assertIn("5 of 5 rows", self.count_text(at))
         self.assertTrue(any("Select a row" in i.value for i in at.info))
 
-    def test_layout_two_columns_two_panels(self):
+    def test_layout_facet_rail_three_columns(self):
         at = self.run_app()
         weights = [round(c.proto.weight, 2) for c in at.tabs[2].columns]
+        for got, want in zip(weights[:3], [0.2, 0.52, 0.28]):  # filter rail, table, selected row
+            self.assertAlmostEqual(got, want, delta=0.011)
+        self.assertEqual(list(at.sidebar.selectbox), [])  # the controls are in the top bar
+
+    def test_overview_table_layout_is_unchanged(self):
+        at = self.run_with_pins(["q:GENE1"])
+        weights = [round(c.proto.weight, 2) for c in at.tabs[0].columns]
         self.assertIn(0.62, weights)                          # table ~62%, motif panels ~38%
         self.assertIn(0.38, weights)
-        self.assertEqual(self.panel_heights(at), [400, 400])
-        self.assertEqual(list(at.sidebar.selectbox), [])  # the controls are in the top bar
+        self.assertEqual(self.panel_heights(at, 0), [400, 400])
 
     def select(self, at, position, rows=()):
         at.session_state[table_state(at).key] = {
@@ -91,8 +102,8 @@ class AppTests(unittest.TestCase):
                           "cells": [[position, "Gene"]]}}
         at.run()
 
-    def panel_heights(self, at):
-        for column in at.tabs[2].columns:
+    def panel_heights(self, at, tab=2):
+        for column in at.tabs[tab].columns:
             panels = [c for c in column.children.values()
                       if type(c).__name__ == "Block" and c.proto.height_config.pixel_height]
             if panels:
@@ -109,6 +120,16 @@ class AppTests(unittest.TestCase):
         if motif_only is not None:
             at.tabs[2].checkbox[0].set_value(motif_only).run()
 
+    def facet_box(self, at, facet, label):
+        """The checkbox of one facet value in the All Results rail."""
+        return [c for c in at.tabs[2].checkbox
+                if c.key.startswith(f"lvf_{facet}_") and c.label.replace("\\", "") == label][0]
+
+    def count_text(self, at, tab=2):
+        """The "N of M rows" line of a tab, without its markup."""
+        line = [m.value for m in at.tabs[tab].markdown if "lv-num" in m.value][0]
+        return re.sub(r"<[^>]+>", "", line)
+
     def tab_text(self, at, index=2):
         """Markdown, caption, info, error and warning text of one tab."""
         tab = at.tabs[index]
@@ -124,12 +145,12 @@ class AppTests(unittest.TestCase):
         self.select(at, 0)
         self.assertEqual(len(at.exception), 0)
         self.assertFalse(any("Select a row" in i.value for i in at.info))
-        self.assertTrue(any(h.startswith("**MA0001\\.1**") and "GENE1" in h for h in headings(at)))
+        self.assertTrue(any("MA0001.1" in h and "from GENE1" in h for h in headings(at)))
+        self.assertTrue(any("SELECTED ROW 1" in m.value for m in at.tabs[2].markdown))
         self.assertIn("<svg", self.logo_card(at))
-        self.assertEqual(self.panel_heights(at), [400, 400])
         labels = [b.proto.label for b in at.get("download_button")]
-        self.assertEqual(labels, ["Download CSV", "Download Excel", "⬇ Ticked CSV (0)",
-                                  "⬇ Ticked Excel (0)", "⬇ PNG", "⬇ SVG", "Save matrix"])
+        self.assertEqual(labels, ["Download CSV", "Download Excel", "⬇ Ticked CSV",
+                                  "⬇ Ticked Excel", "⬇ PNG", "⬇ SVG", "Save matrix"])
 
     def test_table_is_cell_selection_only(self):
         at = self.run_app()
@@ -147,20 +168,19 @@ class AppTests(unittest.TestCase):
         at = self.run_app()
         self.select(at, 0)
         self.assertTrue(any("GENE1" in h for h in headings(at)))
-        at.tabs[2].multiselect[0].set_value(["GENE2"]).run()
+        self.facet_box(at, "gene", "GENE2").check().run()
         self.assertEqual(len(at.exception), 0)
         self.assertTrue(any("Select a row" in i.value for i in at.info))
         self.assertEqual(headings(at), [])
-        self.assertEqual(self.panel_heights(at), [400, 400])
 
-    def test_panel_heights_in_every_state(self):
+    def test_selected_panel_in_every_state(self):
         at = self.run_app()
-        self.assertEqual(self.panel_heights(at), [400, 400])
+        self.assertTrue(any("Select a row" in i.value for i in at.tabs[2].info))
         self.use_full(at, motif_only=False)
         self.select(at, 3)
-        self.assertEqual(self.panel_heights(at), [400, 400])
+        self.assertTrue(any("no motif" in i.value for i in at.tabs[2].info))
         self.select(at, 0)
-        self.assertEqual(self.panel_heights(at), [400, 400])
+        self.assertTrue(any("MA0001.1" in h for h in headings(at)))
 
     def test_invalid_pfm_row(self):
         def edit(rows):
@@ -170,7 +190,6 @@ class AppTests(unittest.TestCase):
         self.select(at, 0)
         self.assertEqual(len(at.exception), 0)
         self.assertEqual(len(at.tabs[2].error), 1)
-        self.assertEqual(self.panel_heights(at), [400, 400])
 
     def test_markdown_in_csv_is_escaped(self):
         def edit(rows):
@@ -182,7 +201,7 @@ class AppTests(unittest.TestCase):
         self.assertEqual(len(at.exception), 0)
         body = [h for h in headings(at)]
         self.assertEqual(len(body), 1)
-        self.assertIn("\\!\\[x\\]\\(https", body[0])
+        self.assertIn("&#33;&#91;x&#93;(https", body[0])   # shown as HTML entities, not markdown
         self.assertNotIn("![", "".join(m.value for m in at.markdown))
 
     def test_metadata_status_is_escaped(self):
@@ -232,16 +251,18 @@ class AppTests(unittest.TestCase):
                 self.assertEqual(len(at.exception), 0)
                 text = self.all_text(at)
                 self.assertNotIn("![", text)
-                self.assertIn("\\!\\[x\\]", self.tab_text(at))
+                shown = self.tab_text(at)
+                self.assertTrue("\\!\\[x\\]" in shown or "&#33;&#91;x" in shown)
 
     def test_injection_in_motif_row_fields_is_escaped_separately(self):
         bundle = make_bundle(self.tempdir(), edit_full=self.inject_full_rows)
         at = self.run_app(bundle)
         self.use_full(at, motif_only=False)
         self.select(at, 0)
-        small = [m.value for m in at.markdown if "<small>" in m.value][0]
-        self.assertNotIn("![", small)
-        self.assertEqual(small.count("\\!\\[x\\]"), 3)
+        sub = [m.value for m in at.markdown if 'class="lv-sel-sub"' in m.value][0]
+        self.assertNotIn("![", sub)
+        self.assertEqual(sub.count("&#33;&#91;x"), 1)             # the gene
+        self.assertNotIn("DBD identity ratio", sub)               # a non-numeric ratio is left out
         self.select(at, 3)
         details = [m.value for m in at.markdown
                    if m.value.startswith(("**Gene", "**Species", "**Hit"))]
@@ -291,11 +312,12 @@ class AppTests(unittest.TestCase):
         bundle = make_bundle(self.tempdir(), edit)
         at = self.run_app(bundle)
         self.select(at, 0)
-        small = [m.value for m in at.markdown if "<small>" in m.value][0]
-        body = small.split("\n\n", 1)[1]
-        self.assertNotIn("\n", body)
-        self.assertNotIn("\n", small.split("\n\n", 1)[0])
-        self.assertNotIn("===", [line.strip() for line in small.splitlines()])
+        self.assertEqual(len(at.exception), 0)
+        labels = [c.label for c in at.tabs[2].checkbox if c.key.startswith("lvf_species_")]
+        self.assertTrue(any("Homo" in label for label in labels))
+        self.assertFalse(any("\n" in label for label in labels))
+        for markdown in at.tabs[2].markdown:
+            self.assertNotIn("===", [line.strip() for line in markdown.value.splitlines()])
 
     def test_unexpected_metadata_types_do_not_crash(self):
         tmp = self.tempdir()
@@ -438,7 +460,7 @@ class AppTests(unittest.TestCase):
         self.assertIn("renamed\\.run", at.title[0].value)
         self.assertEqual([t.label for t in at.tabs],
                          ["Overview", "Comparisons", "All Results", "Errors", "Run Info"])
-        self.assertTrue(any("5 of 5 rows" in m.value for m in at.tabs[2].markdown))
+        self.assertIn("5 of 5 rows", self.count_text(at))
 
     def test_cancelled_rename_changes_nothing(self):
         parent = self.make_parent()
@@ -579,34 +601,46 @@ class AppTests(unittest.TestCase):
 
     def run_with_pins(self, pins, path=FIXTURE):
         import lverage.gui.circos_view as circos_view
-        patcher = patch.object(circos_view, "circos", lambda data, key, logo_colours=None, on_theme=None: list(pins))
+        patcher = patch.object(circos_view, "circos", lambda data, key, logo_colours=None: list(pins))
         patcher.start()
         self.addCleanup(patcher.stop)
         return self.run_app(path)
 
-    def test_circos_theme_button_switches_whole_viewer(self):
+    def test_circos_is_drawn_without_a_theme_callback_and_changes_no_server_theme(self):
         import lverage.gui.circos_view as circos_view
         from streamlit import config
-        calls = []
+        calls, config_calls = [], []
 
-        def fake_circos(data, key, logo_colours=None, on_theme=None):
-            on_theme("light", "1:1")
+        def fake_circos(data, key, logo_colours=None):
+            calls.append(key)
             return []
 
         patchers = [patch.object(circos_view, "circos", fake_circos),
-                    patch.object(config, "set_option", lambda n, v: calls.append((n, v)))]
+                    patch.object(config, "set_option",
+                                 lambda n, v: config_calls.append((n, v)))]
         for patcher in patchers:
             patcher.start()
             self.addCleanup(patcher.stop)
         at = self.run_app(FIXTURE)
         self.assertEqual(len(at.exception), 0)
-        options = dict(calls)
-        self.assertEqual(options["theme.base"], "light")
-        self.assertEqual(options["theme.dark.backgroundColor"], "#FFFFFF")
-        self.assertEqual(at.session_state["lv_theme"], "light")
-        count = len(calls)
-        at.run()                                     # the same click is applied once only
-        self.assertEqual(len(calls), count)
+        self.assertTrue(calls)
+        self.assertEqual([n for n, _ in config_calls if n.startswith("theme.base")], [])
+        self.assertEqual([n for n, _ in config_calls
+                          if n.startswith("theme.") and n not in
+                          {"theme.font", "theme.headingFont", "theme.headingFontSizes",
+                           "theme.headingFontWeights"}], [])
+        self.assertNotIn("lv_theme", at.session_state)
+
+    def test_theme_type_ignores_session_state(self):
+        at = self.run_app()
+        at.session_state["lv_theme"] = "dark"           # the old whole-server choice
+        at.session_state["lv_theme_request"] = "1:1"
+        at.run()
+        wheel = [m.value for m in at.tabs[0].markdown
+                 if "Motifs per gene" in m.value and "<svg" in m.value][0]
+        from lverage.gui.theme import chart_palette
+        self.assertIn(chart_palette("light")["bg"], wheel)
+        self.assertNotIn(chart_palette("dark")["bg"], wheel)
 
     def test_overview_starts_with_circos_and_hint(self):
         at = self.run_with_pins([])
@@ -692,7 +726,7 @@ class AppTests(unittest.TestCase):
         self.assertEqual([h.value for h in at.tabs[1].header], ["Motif Comparison"])
         # ticks from the All Results tab are added; the motifs from tab 1 stay
         self.tick(at, 2, [0, 1, 2])
-        [b for b in at.tabs[2].button if b.label.startswith("Add to Comparison")][0].click().run()
+        [b for b in at.tabs[2].button if b.label == "Compare"][0].click().run()
         self.assertGreater(len(at.session_state["_compare_entries"]), 2)
         self.assertEqual([e["label"] for e in at.session_state["_compare_entries"]][:2],
                          [e["label"] for e in entries])
@@ -721,13 +755,13 @@ class AppTests(unittest.TestCase):
         self.assertEqual(len(at.exception), 0)
         box = [c for c in at.tabs[2].checkbox if c.label.startswith("Only rows in the circos")][0]
         self.assertTrue(box.value)
-        self.assertTrue(any("2 of 5 rows" in m.value for m in at.tabs[2].markdown))
+        self.assertIn("2 of 5 rows", self.count_text(at))
         box.set_value(False).run()
-        self.assertTrue(any("5 of 5 rows" in m.value for m in at.tabs[2].markdown))
+        self.assertIn("5 of 5 rows", self.count_text(at))
 
     def test_results_tab_class_pin_matches_compact_rows(self):
         at = self.run_with_pins(["R:Homeodomain"])
-        self.assertTrue(any("2 of 5 rows" in m.value for m in at.tabs[2].markdown))
+        self.assertIn("2 of 5 rows", self.count_text(at))
 
     def test_results_tab_has_no_circos_filter_without_pins(self):
         at = self.run_with_pins([])
@@ -767,7 +801,7 @@ class AppTests(unittest.TestCase):
     def test_file_toggle_offers_both_files(self):
         at = self.run_app()
         radio = at.tabs[2].radio[0]
-        self.assertEqual(list(radio.options), [COMPACT, FULL])
+        self.assertEqual(list(radio.options), ["Compact", "Full"])
         self.assertEqual(radio.value, COMPACT)
 
     def test_file_toggle_absent_without_full_file(self):
@@ -778,10 +812,7 @@ class AppTests(unittest.TestCase):
         self.assertEqual(len(at.tabs[2].radio), 0)
         self.assertTrue(any("Showing Compact (results.csv) only" in c.value
                             for c in at.tabs[2].caption))
-        self.assertTrue(any("5 of 5 rows" in m.value for m in at.tabs[2].markdown))
-
-    def count_text(self, at):
-        return [m.value for m in at.tabs[2].markdown if "lv-num" in m.value][0]
+        self.assertIn("5 of 5 rows", self.count_text(at))
 
     def test_full_file_row_counts_and_motif_filter(self):
         at = self.run_app()
@@ -789,7 +820,7 @@ class AppTests(unittest.TestCase):
         self.assertIn("5 of 9 rows", self.count_text(at))
         at.tabs[2].checkbox[0].set_value(False).run()
         self.assertIn("9 of 9 rows", self.count_text(at))
-        at.tabs[2].multiselect[0].set_value(["GENE3"]).run()
+        self.facet_box(at, "gene", "GENE3").check().run()
         self.assertIn("2 of 9 rows", self.count_text(at))
         self.assertEqual(len(at.exception), 0)
 
@@ -820,8 +851,8 @@ class AppTests(unittest.TestCase):
     def test_download_button_for_filtered_table(self):
         at = self.run_app()
         labels = [b.proto.label for b in at.tabs[2].get("download_button")]
-        self.assertEqual(labels, ["Download CSV", "Download Excel", "⬇ Ticked CSV (0)",
-                                  "⬇ Ticked Excel (0)"])
+        self.assertEqual(labels, ["Download CSV", "Download Excel", "⬇ Ticked CSV",
+                                  "⬇ Ticked Excel"])
         self.assertTrue(all(b.proto.disabled for b in at.tabs[2].get("download_button")[2:]))
 
     def test_ticked_rows_download_on_their_own(self):
@@ -829,7 +860,8 @@ class AppTests(unittest.TestCase):
         self.tick(at, 2, [0, 2])
         buttons = at.tabs[2].get("download_button")
         self.assertEqual([b.proto.label for b in buttons][2:4],
-                         ["⬇ Ticked CSV (2)", "⬇ Ticked Excel (2)"])
+                         ["⬇ Ticked CSV", "⬇ Ticked Excel"])
+        self.assertTrue(any("2</b> ticked" in m.value for m in at.tabs[2].markdown))
         self.assertFalse(buttons[2].proto.disabled)
 
     def test_ticks_carry_between_overview_and_all_results(self):
@@ -852,7 +884,6 @@ class AppTests(unittest.TestCase):
         self.select(at, 3)
         self.assertEqual(len(at.exception), 0)
         self.assertTrue(any("no motif" in i.value for i in at.tabs[2].info))
-        self.assertEqual(self.panel_heights(at), [400, 400])
 
     def test_switching_file_clears_selection(self):
         at = self.run_app()
@@ -875,6 +906,440 @@ class AppTests(unittest.TestCase):
         for rule in ("prefers-contrast: more", "forced-colors: active",
                      "prefers-reduced-motion: reduce"):
             self.assertIn(rule, css)
+
+    # --- rename: the confirmation dialog is kept open by session state, and failures are shown
+
+    def test_clicking_rename_stores_the_pending_rename_and_cancel_clears_it(self):
+        parent = self.make_parent()
+        at = self.run_app(parent)
+        self.rename_box(at).set_value("Hox-final").run()
+        self.rename_button(at)[0].click().run()
+        run = str(parent.resolve() / "lverage.20261130_1043")
+        self.assertEqual(at.session_state["_pending_rename"], (run, "Hox-final"))
+        at.run()                                      # any later rerun still shows the dialog
+        self.assertTrue(any(b.label == "Yes, Rename Folder" for b in at.button))
+        [b for b in at.button if b.label == "Cancel"][0].click().run()
+        self.assertNotIn("_pending_rename", at.session_state)
+        self.assertFalse(any(b.label == "Yes, Rename Folder" for b in at.button))
+
+    def test_a_pending_rename_for_another_run_is_dropped(self):
+        parent = self.make_parent()
+        at = self.run_app(parent)
+        at.session_state["_pending_rename"] = (str(parent / "somewhere-else"), "x")
+        at.run()
+        self.assertNotIn("_pending_rename", at.session_state)
+        self.assertFalse(any(b.label == "Yes, Rename Folder" for b in at.button))
+
+    def test_read_only_folder_shows_an_error_and_the_viewer_stays_usable(self):
+        parent = self.make_parent()
+        at = self.run_app(parent)
+        self.rename_box(at).set_value("Hox-final").run()
+        denied = PermissionError(13, "Permission denied")
+        with patch("lverage.run_naming.write_text_atomically", side_effect=denied):
+            self.rename(at)
+        self.assertEqual(len(at.exception), 0)
+        self.assertEqual(len(at.error), 1)
+        self.assertIn("permission was denied", at.error[0].value)
+        self.assertNotIn("_pending_rename", at.session_state)
+        self.assertTrue((parent / "lverage.20261130_1043").is_dir())
+        at.run()
+        self.assertEqual(len(at.exception), 0)
+        self.assertIn("5 of 5 rows", self.count_text(at))
+
+    def test_rename_blocked_by_an_open_file_shows_an_error(self):
+        parent = self.make_parent()
+        at = self.run_app(parent)
+        self.rename_box(at).set_value("Hox-final").run()
+        with patch("lverage.run_naming.os.rename", side_effect=PermissionError(13, "in use")):
+            self.rename(at)
+        self.assertEqual(len(at.exception), 0)
+        self.assertEqual(len(at.error), 1)
+        self.assertIn("open in another program", at.error[0].value)
+        meta = json.loads((parent / "lverage.20261130_1043" / "metadata.json").read_text())
+        self.assertNotEqual(meta.get("run_name"), "Hox-final")       # restored
+
+    def test_unwritable_report_after_a_rename_is_a_warning_not_a_crash(self):
+        parent = self.make_parent()
+        run = parent / "lverage.20261130_1043"
+        (run / "lverage_report.html").write_text("old")
+        at = self.run_app(parent)
+        self.rename_box(at).set_value("Hox-final").run()
+        with patch("lverage.gui.report.write_text_atomically",
+                   side_effect=PermissionError(13, "Permission denied")):
+            self.rename(at)
+        self.assertEqual(len(at.exception), 0)
+        self.assertTrue((parent / "Hox-final").is_dir())
+        self.assertTrue(any("HTML report was not updated" in w.value for w in at.warning))
+
+    def test_tilde_in_the_folder_box_is_expanded(self):
+        from streamlit.testing.v1 import AppTest
+        tmp = self.tempdir()
+        shutil.copytree(FIXTURE, Path(tmp) / "myrun")
+        env = {k: v for k, v in os.environ.items() if k != "LVERAGE_GUI_OUTPUT_DIR"}
+        env.update(HOME=tmp, USERPROFILE=tmp)
+        patcher = patch.dict(os.environ, env, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        argv_patcher = patch.object(sys, "argv", ["app.py"])
+        argv_patcher.start()
+        self.addCleanup(argv_patcher.stop)
+        at = AppTest.from_file(str(APP), default_timeout=30)
+        at.run()
+        [t for t in at.text_input if t.label == "Output folder path"][0].set_value(
+            "~/myrun").run()
+        self.assertEqual(len(at.exception), 0)
+        self.assertIn("5 of 5 rows", self.count_text(at))
+
+    # --- the Facet rail
+
+    def test_rail_has_file_search_checkboxes_and_facets(self):
+        at = self.run_app()
+        tab = at.tabs[2]
+        self.assertEqual([t.placeholder for t in tab.text_input], ["Search…"])
+        self.assertEqual([s.label for s in tab.selectbox if s.label == "Search column"],
+                         ["Search column"])
+        self.assertEqual(tab.selectbox[0].options[0], "in any column")
+        self.assertEqual(tab.checkbox[0].label, "Only rows with a motif")
+        text = self.tab_text(at)
+        for heading in ("FILE", "SEARCH", "GENE · ROWS", "ORTHOLOG SPECIES", "HIT PFAM"):
+            self.assertIn(heading, text)
+        self.assertIn("Range sliders show when the Full file is on.", text)
+        self.assertEqual(len(tab.slider), 0)
+
+    def test_gene_counts_come_from_the_other_filters(self):
+        at = self.run_app()
+        self.use_full(at, motif_only=False)
+        counts = [m.value for m in at.tabs[2].markdown if 'class="lv-fbar"' in m.value]
+        self.assertIn('<span class="lv-fcount">5</span>', counts[0])        # GENE1 has 5 rows
+        self.facet_box(at, "species", "Homo sapiens").check().run()          # GENE2 x2, GENE3 x1
+        self.assertIn("3 of 9 rows", self.count_text(at))
+        # Genes now count only rows from Homo sapiens; the species list ignores its own filter.
+        self.assertEqual({c.label for c in at.tabs[2].checkbox
+                          if c.key.startswith("lvf_gene_")}, {"GENE2", "GENE3"})
+        species = {c.label for c in at.tabs[2].checkbox if c.key.startswith("lvf_species_")}
+        self.assertTrue({"Homo sapiens", "Mus musculus"} <= species)
+
+    def test_species_and_pfam_filters_and_the_none_label(self):
+        at = self.run_app()
+        self.use_full(at, motif_only=False)
+        labels = {c.label.replace("\\", "") for c in at.tabs[2].checkbox
+                  if c.key.startswith("lvf_species_")}
+        self.assertIn("(none)", labels)                     # rows with no ortholog species
+        self.facet_box(at, "species", "(none)").check().run()
+        self.assertIn("1 of 9 rows", self.count_text(at))   # GENE1's BLAST hit with no species
+        self.facet_box(at, "species", "(none)").uncheck().run()
+        self.facet_box(at, "pfam", "(none)").check().run()
+        self.assertIn("2 of 9 rows", self.count_text(at))   # rows with no Hit Pfam
+        self.assertEqual(len(at.exception), 0)
+
+    def test_chips_show_active_filters_and_clear_them(self):
+        at = self.run_app()
+        self.use_full(at, motif_only=False)
+        self.facet_box(at, "gene", "GENE2").check().run()
+        self.facet_box(at, "species", "Homo sapiens").check().run()
+        slider = [s for s in at.tabs[2].slider if s.label.startswith("Global")][0]
+        slider.set_value((85.0, 91.0)).run()
+        chips = [b for b in at.tabs[2].button if b.key and b.key.startswith("lv-chip-")]
+        self.assertEqual([b.label.replace("\\", "") for b in chips],
+                         ["gene: GENE2 ✕", "species: Homo sapiens ✕", "global ≥ 85% ✕"])
+        self.assertIn("2 of 9 rows", self.count_text(at))
+        chips[0].click().run()                               # clear the gene filter
+        self.assertEqual(len(at.exception), 0)
+        self.assertIn("2 of 9 rows", self.count_text(at))      # Homo sapiens, global >= 85: GENE2
+        self.assertFalse(self.facet_box(at, "gene", "GENE2").value)
+        chips = [b for b in at.tabs[2].button if b.key and b.key.startswith("lv-chip-")]
+        self.assertEqual([b.label.replace("\\", "") for b in chips],
+                         ["species: Homo sapiens ✕", "global ≥ 85% ✕"])
+        chips[1].click().run()                               # clear the range
+        slider = [s for s in at.tabs[2].slider if s.label.startswith("Global")][0]
+        self.assertEqual(slider.value, (40.0, 91.0))
+        self.assertIn("3 of 9 rows", self.count_text(at))
+        [b for b in at.tabs[2].button if b.key and b.key.startswith("lv-chip-")][0].click().run()
+        self.assertIn("9 of 9 rows", self.count_text(at))
+        self.assertEqual([b for b in at.tabs[2].button if b.key
+                          and b.key.startswith("lv-chip-")], [])
+
+    def test_search_chip_and_evalue_chip(self):
+        at = self.run_app()
+        self.use_full(at, motif_only=False)
+        at.tabs[2].text_input[0].set_value("homeobox").run()
+        chips = self.chip_labels(at)
+        self.assertEqual(chips, ["search: homeobox ✕"])
+        self.assertIn("2 of 9 rows", self.count_text(at))
+        at.tabs[2].number_input[0].set_value(1e-9).run()
+        chips = self.chip_labels(at)
+        self.assertEqual(chips, ["E-value ≤ 1e-09 ✕", "search: homeobox ✕"])
+
+    def test_histograms_use_theme_colours_and_follow_the_slider(self):
+        from lverage.gui.theme import chart_palette
+        at = self.run_app()
+        self.use_full(at, motif_only=False)
+        palette = chart_palette("light")
+
+        def svgs():
+            return [m.value for m in at.tabs[2].markdown if 'class="lv-hist"' in m.value]
+        self.assertEqual(len(svgs()), 3)
+        self.assertTrue(all(palette["accent"] in v and palette["grid"] not in v for v in svgs()))
+        slider = [s for s in at.tabs[2].slider if s.label.startswith("Global")][0]
+        slider.set_value((85.0, 91.0)).run()
+        first = svgs()[0]
+        self.assertIn(palette["accent"], first)
+        self.assertIn(palette["grid"], first)                # bars outside the range are muted
+        self.assertEqual(first.count("<rect"), 20)
+
+    def test_all_results_css_is_scoped_and_other_tabs_have_none_of_it(self):
+        at = self.run_app()
+        css = [m.value for m in at.tabs[2].markdown if m.value.startswith("<style>")]
+        self.assertEqual(len(css), 1)
+        self.assertIn("stSliderThumbValue", css[0])
+        for tab in (0, 1, 3, 4):
+            self.assertFalse([m for m in at.tabs[tab].markdown if "st-key-lv-results" in m.value])
+
+    def test_ticks_strip_and_compare_button(self):
+        at = self.run_app()
+        buttons = [b for b in at.tabs[2].button if b.label == "Compare"]
+        self.assertTrue(buttons[0].disabled)
+        self.tick(at, 2, [0, 1])
+        self.assertTrue(any("2</b> ticked" in m.value for m in at.tabs[2].markdown))
+        [b for b in at.tabs[2].button if b.label == "Compare"][0].click().run()
+        self.assertEqual(at.session_state["lv_main_tab"], "Comparisons")
+        self.assertEqual(len(at.session_state["_compare_entries"]), 2)
+
+    def test_selected_panel_shows_the_ratio_only_when_numeric(self):
+        at = self.run_app()
+        self.select(at, 0)
+        sub = [m.value for m in at.tabs[2].markdown if 'class="lv-sel-sub"' in m.value][0]
+        self.assertIn("MA0001.1", sub)
+        self.assertIn("from GENE1", sub)
+        self.assertIn("DBD identity ratio 0.95", sub)
+        labels = [m.value for m in at.tabs[2].markdown if "COUNTS MATRIX" in m.value]
+        self.assertEqual(len(labels), 1)
+
+    # --- gene nicknames in the viewer
+
+    def nickname_run(self, nicknames):
+        run = Path(self.tempdir()) / "nick"
+        shutil.copytree(FIXTURE, run)
+        meta = json.loads((run / "metadata.json").read_text())
+        meta["gene_nicknames"] = nicknames
+        (run / "metadata.json").write_text(json.dumps(meta))
+        return run
+
+    def test_nicknames_are_shown_beside_the_real_gene(self):
+        at = self.run_app(self.nickname_run({"GENE1": "Sox2 copy B"}))
+        self.assertEqual(len(at.exception), 0)
+        frame = table_state(at).value
+        self.assertEqual(list(frame.columns[:3]), ["Gene", "Nickname", "Motif Name"])
+        self.assertEqual(set(frame["Gene"]), {"GENE1", "GENE2"})                 # real ids kept
+        self.assertEqual(dict(zip(frame["Gene"], frame["Nickname"]))["GENE1"], "Sox2 copy B")
+        labels = {c.label for c in at.tabs[2].checkbox if c.key.startswith("lvf_gene_")}
+        self.assertEqual(labels, {"Sox2 copy B", "GENE2"})   # GENE3 has no rows with a motif
+
+    def test_filters_and_chips_are_keyed_on_real_ids_but_shown_by_nickname(self):
+        at = self.run_app(self.nickname_run({"GENE1": "Sox2 copy B"}))
+        self.facet_box(at, "gene", "Sox2 copy B").check().run()
+        self.assertIn("3 of 5 rows", self.count_text(at))
+        self.assertEqual({r for r in table_state(at).value["Gene"]}, {"GENE1"})
+        chips = self.chip_labels(at)
+        self.assertEqual(chips, ["gene: Sox2 copy B ✕"])
+
+    def test_text_search_matches_the_nickname_or_the_gene(self):
+        at = self.run_app(self.nickname_run({"GENE1": "Sox2 copy B"}))
+        at.tabs[2].text_input[0].set_value("sox2").run()
+        self.assertEqual(set(table_state(at).value["Gene"]), {"GENE1"})
+        at.tabs[2].text_input[0].set_value("gene2").run()
+        self.assertEqual(set(table_state(at).value["Gene"]), {"GENE2"})
+
+    def test_selected_row_and_comparison_use_the_nickname(self):
+        at = self.run_app(self.nickname_run({"GENE1": "Sox2 copy B"}))
+        self.select(at, 0)
+        self.assertTrue(any("from Sox2 copy B" in h for h in headings(at)))
+        self.tick(at, 2, [0])
+        [b for b in at.tabs[2].button if b.label == "Compare"][0].click().run()
+        self.assertTrue(any("Sox2 copy B" in e["label"]
+                            for e in at.session_state["_compare_entries"]))
+        html = [m.value for m in at.tabs[1].markdown if 'class="lv-cmp"' in m.value][0]
+        self.assertIn("Sox2 copy B", html)
+
+    def test_overview_figures_and_inspector_use_the_nickname(self):
+        at = self.run_app(self.nickname_run({"GENE1": "Sox2 copy B"}))
+        box = [b for b in at.tabs[0].selectbox if b.label == "Gene"][0]
+        self.assertEqual(list(box.options), ["Sox2 copy B", "GENE2", "GENE3"])
+        self.assertEqual(box.value, "GENE1")                    # the value is the real id
+        text = " ".join(m.value for m in at.tabs[0].markdown)
+        self.assertIn("Sox2 copy B", text)
+
+    def test_errors_tab_lists_nicknames(self):
+        run = self.nickname_run({"GENE1": "Sox2 copy B"})
+        (run / "errors.csv").write_text(
+            "Gene,ORF ID,Stage,BLAST Hit ID,BLAST Accession,Query Pfam Name,Hit Pfam Name,"
+            "Attempted Identifier,Error\nGENE1,orf1,align,,,,,,boom\n")
+        at = self.run_app(run)
+        self.assertEqual(len(at.exception), 0)
+        box = [m for m in at.tabs[3].multiselect if m.label == "Gene"][0]
+        self.assertEqual(list(box.options), ["Sox2 copy B"])
+        self.assertEqual(list(at.tabs[3].get("dataframe")[0].value.columns[:2]),
+                         ["Gene", "Nickname"])
+
+    def test_runs_without_nicknames_have_no_nickname_column(self):
+        at = self.run_app()
+        self.assertNotIn("Nickname", list(table_state(at).value.columns))
+
+    # --- the plot's blocked-download fallback
+
+    def test_a_download_the_browser_blocked_is_offered_as_a_button(self):
+        import hashlib
+        import lverage.gui.circos_view as circos_view
+        patcher = patch.object(circos_view, "_component", lambda **kw: {
+            "pins": [], "file": {"name": "lverage_circos_x.png", "mime": "image/png",
+                                 "b64": "iVBORw0KGgo=", "id": "1:a"}})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        at = self.run_app(FIXTURE)
+        self.assertEqual(len(at.exception), 0)
+        digest = hashlib.sha1(str(FIXTURE).encode()).hexdigest()[:10]
+        labels = [b.proto.label for b in at.tabs[0].get("download_button")]
+        self.assertIn("Save lverage\\_circos\\_x\\.png", labels)
+        self.assertEqual(at.session_state["circos_" + digest + "_blocked_file"][0],
+                         "lverage_circos_x.png")
+
+    # --- reviewer follow-ups
+
+    def chip_labels(self, at, raw=False):
+        """Chip texts; unless ``raw``, without the Markdown backslashes."""
+        labels = [b.label for b in at.tabs[2].button if b.key and b.key.startswith("lv-chip-")]
+        return labels if raw else [x.replace("\\", "") for x in labels]
+
+    def test_chip_labels_are_markdown_escaped(self):
+        trick = "![x](https://example.invalid/t.gif) **bold**"
+        bundle = make_bundle(self.tempdir(), edit_full=self.inject_full_rows)
+        at = self.run_app(bundle)
+        self.use_full(at, motif_only=False)
+        self.facet_box(at, "species", INJECTION).check().run()
+        at.tabs[2].text_input[0].set_value(trick).run()
+        labels = self.chip_labels(at, raw=True)
+        self.assertEqual(len(labels), 2)
+        for label in labels:
+            self.assertNotIn("![", label)
+            self.assertNotIn("**bold**", label)
+            self.assertIn("\\!\\[x\\]", label)
+
+    def test_gene_nickname_chip_is_markdown_escaped(self):
+        trick = "![x](https://example.invalid/t.gif) **bold**"
+        at = self.run_app(self.nickname_run({"GENE1": trick}))
+        self.facet_box(at, "gene", trick).check().run()
+        labels = self.chip_labels(at, raw=True)
+        self.assertEqual(len(labels), 1)
+        self.assertNotIn("![", labels[0])
+        self.assertNotIn("**bold**", labels[0])
+
+    def watch_streamlit_warnings(self):
+        """Collect Streamlit's own warnings (it only logs the "default value and Session
+        State" one) so a test can assert there were none."""
+        import logging
+        seen = []
+
+        class Collect(logging.Handler):
+            def emit(self, record):
+                seen.append(record.getMessage())
+
+        handler = Collect(level=logging.WARNING)
+        logger = logging.getLogger("streamlit.elements.lib.policies")
+        logger.addHandler(handler)
+        self.addCleanup(logger.removeHandler, handler)
+        return seen
+
+    def streamlit_warnings(self, seen):
+        return [m for m in seen if "Session State" in m or "default value" in m]
+
+    def test_clearing_range_and_evalue_chips_gives_no_session_state_warning(self):
+        seen = self.watch_streamlit_warnings()
+        at = self.run_app()
+        self.assertEqual(self.streamlit_warnings(seen), [])
+        self.use_full(at, motif_only=False)
+        self.assertEqual(self.streamlit_warnings(seen), [])
+        slider = [s for s in at.tabs[2].slider if s.label.startswith("Global")][0]
+        self.assertEqual(slider.value, (40.0, 91.0))             # first render: the full extent
+        slider.set_value((85.0, 91.0)).run()
+        at.tabs[2].number_input[0].set_value(1e-9).run()
+        for _ in range(2):
+            chip = [b for b in at.tabs[2].button if b.key and b.key.startswith("lv-chip-")][0]
+            chip.click().run()
+        self.assertEqual(self.streamlit_warnings(seen), [])
+        self.assertEqual(len(at.exception), 0)
+        slider = [s for s in at.tabs[2].slider if s.label.startswith("Global")][0]
+        self.assertEqual(slider.value, (40.0, 91.0))
+        self.assertEqual(self.chip_labels(at), [])
+        evalue = at.tabs[2].number_input[0]
+        self.assertGreaterEqual(evalue.value, 1e-9)
+        self.assertIn("9 of 9 rows", self.count_text(at))
+
+    def test_range_defaults_survive_switching_between_compact_and_full(self):
+        seen = self.watch_streamlit_warnings()
+        at = self.run_app()
+        self.use_full(at, motif_only=False)
+        [s for s in at.tabs[2].slider if s.label.startswith("Global")][0].set_value(
+            (85.0, 91.0)).run()
+        at.tabs[2].radio[0].set_value(COMPACT).run()
+        self.assertEqual(len(at.exception), 0)
+        self.assertEqual(list(at.tabs[2].slider), [])
+        at.tabs[2].radio[0].set_value(FULL).run()
+        self.assertEqual(self.streamlit_warnings(seen), [])
+        slider = [s for s in at.tabs[2].slider if s.label.startswith("Global")][0]
+        self.assertEqual(slider.value, (40.0, 91.0))
+
+    def test_locked_gene_is_shown_by_nickname(self):
+        at = self.run_with_pins(["q:GENE1"], self.nickname_run({"GENE1": "Sox2 copy B"}))
+        text = self.all_text(at)
+        self.assertIn("Locked: gene Sox2 copy B", text)
+        self.assertNotIn("gene GENE1", text)
+        labels = [c.label for c in at.tabs[2].checkbox if c.key.startswith("results_circos_")]
+        self.assertEqual(len(labels), 1)
+        self.assertIn("gene Sox2 copy B", labels[0])
+        self.assertNotIn("GENE1", labels[0])
+
+    def test_no_download_uses_a_literal_file_name(self):
+        self.assertNotRegex(APP.read_text(), r'file_name="')
+
+    def blocked_file_component(self, ident="1:a", name="lverage_circos_x.png"):
+        import lverage.gui.circos_view as circos_view
+        calls = []
+
+        def component(**kw):
+            calls.append(1)
+            return {"pins": [], "file": {"name": name, "mime": "image/png",
+                                         "b64": "iVBORw0KGgo=", "id": ident}}
+        patcher = patch.object(circos_view, "_component", component)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return calls
+
+    def test_a_blocked_download_is_decoded_once_and_dismissed_after_saving(self):
+        import hashlib
+        import lverage.gui.circos_view as circos_view
+        decoded = []
+        real = circos_view.decode_component_file
+        patcher = patch.object(circos_view, "decode_component_file",
+                               lambda v: decoded.append(1) or real(v))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.blocked_file_component()
+        at = self.run_app(FIXTURE)
+        key = "circos_" + hashlib.sha1(str(FIXTURE).encode()).hexdigest()[:10]
+        self.assertEqual(len(decoded), 1)
+        at.run()                                             # same payload again: not decoded
+        self.assertEqual(len(decoded), 1)
+        self.assertIsNotNone(at.session_state[key + "_blocked_file"])
+        save = [b for b in at.tabs[0].get("download_button") if b.key == key + "_blocked_save"][0]
+        self.assertEqual(save.proto.label, "Save lverage\\_circos\\_x\\.png")
+        save.click().run()                                   # saving clears the offer
+        self.assertIsNone(at.session_state[key + "_blocked_file"])
+        self.assertEqual([b for b in at.tabs[0].get("download_button")
+                          if b.key == key + "_blocked_save"], [])
+        at.run()                                             # and it does not come back
+        self.assertEqual(len(decoded), 1)
+        self.assertEqual([b for b in at.tabs[0].get("download_button")
+                          if b.key == key + "_blocked_save"], [])
 
     def test_table_key_depends_on_folder(self):
         # app.py runs main() on import, so execute just the table_key function.

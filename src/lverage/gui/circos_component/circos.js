@@ -641,7 +641,34 @@ function snapshotSVG(withLegend, solidBg) {
   return new XMLSerializer().serializeToString(clone);
 }
 let snapSvgText = "", snapPngBlob = null;
-function download(blob, name) { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); }
+// Save a file. The link is kept in the page while it is clicked and the blob URL for a minute (not
+// revoked at once, which some browsers read as a failed download). If the browser lacks the
+// download attribute or the click throws, the file opens in a new tab; if that is blocked too, it is
+// handed to Python (base64 in the component value) so the viewer can offer an st.download_button.
+function download(blob, name) {
+  const url = URL.createObjectURL(blob), a = document.createElement("a");
+  a.href = url; a.download = name; a.style.display = "none";
+  let ok = false;
+  try {
+    if (!("download" in a)) throw new Error("the download attribute is not supported");
+    document.body.append(a); a.click(); ok = true;
+  } catch (e) {
+    try { ok = !!window.open(url, "_blank"); } catch (e2) { ok = false; }
+  }
+  setTimeout(() => a.remove(), 100);
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+  if (!ok) handToPython(blob, name);
+}
+function handToPython(blob, name) {
+  if (!window.lvEmit) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const text = String(reader.result);
+    window.lvEmit({pins: [...pins], file: {name, mime: blob.type || "application/octet-stream", b64: text.slice(text.indexOf(",") + 1),
+                                          id: Date.now() + ":" + Math.random().toString(36).slice(2)}});
+  };
+  reader.readAsDataURL(blob);
+}
 const stamp = () => new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "").replace(/^(\d{8})(\d{4})$/, "$1-$2");
 function renderSnapshot() {
   const sc = +$("snapScale").value, vb = svg.viewBox.baseVal;

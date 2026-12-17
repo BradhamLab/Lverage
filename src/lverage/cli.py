@@ -149,6 +149,7 @@ def build_parser():
     parser.add_argument("--hmmscan", default="hmmscan", metavar="EXE", help="hmmscan executable name or path for local JASPAR inference")
     parser.add_argument("--hmmalign", default="hmmalign", metavar="EXE", help="hmmalign executable name or path for local JASPAR inference")
     parser.add_argument("--stop-after", choices=("alignment",), help="intentionally stop after domain alignment, without contacting JASPAR")
+    parser.add_argument("--gene-nicknames", metavar="FILE", default=None, help="optional two-column CSV or TSV (gene,nickname; a 'gene,nickname' header line is allowed) giving genes friendlier names to show in the viewer and the HTML report; gene is the FASTA file name without its extension, nicknames are at most 60 characters and unique ignoring case; genes not listed keep their name, and the result CSV files always keep the real gene names; the file is checked before the run starts and a normalised copy is saved in the run folder as gene_nicknames.csv")
     parser.add_argument("--no-report", action="store_true", help="do not write lverage_report.html (the interactive HTML overview) when the run finishes; lverage-report RUN_DIR can write it later")
     return parser
 
@@ -389,6 +390,22 @@ def _validate_inputs(args, warnings=None):
         raise InputValidationError(f"output parent directory does not exist: {output_dir.parent}")
     _require_external_path(output_dir, "output directory")
     return inputs, species_map, species_path
+
+
+def _read_gene_nicknames(args, inputs):
+    """Return the ``{gene: nickname}`` mapping from ``--gene-nicknames`` (empty if not given).
+
+    Raises ``InputValidationError`` naming the file line if the file is unreadable or
+    breaks a rule (see ``gene_nicknames.parse_gene_nicknames``).
+    """
+    path = getattr(args, "gene_nicknames", None)
+    if path is None:
+        return {}
+    from .gene_nicknames import GeneNicknameError, parse_gene_nicknames
+    try:
+        return parse_gene_nicknames(path, [item["gene"] for item in inputs])
+    except GeneNicknameError as error:
+        raise InputValidationError(str(error)) from error
 
 
 def _check_per_species_map(species_map):
@@ -828,13 +845,13 @@ def _blast_database_references(args, species_map, blast_databases):
 
 
 def _metadata(args, inputs, species_path, species_map=None, blast_databases=None,
-              input_warnings=None):
+              input_warnings=None, gene_nicknames=None):
     blast_databases = blast_databases or {"mode": "combined", "cache_dir": None, "databases": {}}
     try:
         package_version = importlib.metadata.version("lverage")
     except importlib.metadata.PackageNotFoundError:
         package_version = "unknown"
-    return {
+    metadata = {
         "schema_version": METADATA_SCHEMA_VERSION,
         "results_format": "compact-csv",
         "run_name": Path(os.path.normpath(Path(args.output_dir).absolute())).name,
@@ -907,6 +924,9 @@ def _metadata(args, inputs, species_path, species_map=None, blast_databases=None
             "The compact CSV (results.csv) lists only rows with a motif and omits matrix IDs and BLAST statistics; results_full.csv lists every row and includes them. Neither file has domain coordinates; distinct versions and occurrences can produce identical-looking rows. Rows are not deduplicated.",
         ],
     }
+    if gene_nicknames:      # only for runs given --gene-nicknames; older runs have no such key
+        metadata["gene_nicknames"] = dict(gene_nicknames)
+    return metadata
 
 
 def _distribution_version(name):
@@ -1041,7 +1061,10 @@ def main(argv=None):
     input_warnings = []
     try:
         _resolve_run_dir(args)
+        if getattr(args, "gene_nicknames", None) is not None:
+            args.gene_nicknames = str(Path(args.gene_nicknames).expanduser())
         inputs, species_map, species_path = _validate_inputs(args, input_warnings)
+        gene_nicknames = _read_gene_nicknames(args, inputs)
         for warning in input_warnings:
             print(f"lverage: warning: {warning}", file=sys.stderr)
         blast_databases = _prepare_blast_databases(
@@ -1060,7 +1083,15 @@ def main(argv=None):
         return 2
 
     metadata = _metadata(args, inputs, species_path, species_map, blast_databases,
-                         input_warnings)
+                         input_warnings, gene_nicknames)
+    if gene_nicknames:
+        from .gene_nicknames import write_gene_nicknames
+        try:
+            write_gene_nicknames(output_dir, gene_nicknames)
+        except OSError as error:
+            print(f"lverage: warning: could not save gene_nicknames.csv: "
+                  f"{_redact_error(error)} (the nicknames are also in metadata.json)",
+                  file=sys.stderr)
     bundle = _Bundle(output_dir, metadata)
     failures = 0
     try:
@@ -1199,21 +1230,15 @@ def _write_report(output_dir):
     """Write the run's HTML report into its folder; a failure here never fails the run.
 
     The report (``lverage_report.html``) is one self-contained page with the circos
-    overview, so a finished run can be opened in any browser.
+    overview, so a finished run can be opened in any browser. It is written atomically
+    (see ``gui.report.write_report``).
     """
     try:
-        from .gui.report import DEFAULT_NAME, build_report
-        path = Path(output_dir) / DEFAULT_NAME
-        temporary = Path(output_dir) / ("." + DEFAULT_NAME + ".tmp")
-        temporary.write_text(build_report(output_dir), encoding="utf-8")
-        os.replace(temporary, path)
+        from .gui.report import write_report
+        path = write_report(output_dir)
     except Exception as error:
         print(f"lverage: warning: the HTML report was not written: {_redact_error(error)} "
               f"(try: lverage-report {output_dir})", file=sys.stderr)
-        try:
-            temporary.unlink()
-        except (NameError, OSError):
-            pass
         return None
     print(f"lverage: wrote {path}", file=sys.stderr)
     return path

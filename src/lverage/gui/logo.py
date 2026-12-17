@@ -176,23 +176,39 @@ _PNG_FONTS = ("Arial Bold.ttf", "/System/Library/Fonts/Supplemental/Arial Bold.t
 _GLYPHS = {}
 
 
+def _font():
+    """Return a bold font for PNG letters; never raises, whichever fonts are installed.
+
+    The known bold fonts are tried first, then Pillow's built-in font (sized where
+    Pillow can scale it, else its small bitmap font, which is enlarged afterwards).
+    """
+    from PIL import ImageFont
+    for name in _PNG_FONTS:
+        try:
+            return ImageFont.truetype(name, 240)
+        except (OSError, ValueError):
+            continue
+    try:
+        return ImageFont.load_default(240)
+    except (TypeError, OSError, ValueError, AttributeError):
+        return ImageFont.load_default()
+
+
 def _glyph(base, colour):
     """Return a tightly cropped image of one letter in one colour (cached)."""
     key = (base, colour)
     if key not in _GLYPHS:
-        from PIL import Image, ImageDraw, ImageFont
-        font = None
-        for name in _PNG_FONTS:
-            try:
-                font = ImageFont.truetype(name, 240)
-                break
-            except OSError:
-                continue
-        if font is None:
-            font = ImageFont.load_default(240)
+        from PIL import Image, ImageDraw
         canvas = Image.new("RGBA", (320, 320), (0, 0, 0, 0))
-        ImageDraw.Draw(canvas).text((20, 0), base, font=font, fill=colour)
-        _GLYPHS[key] = canvas.crop(canvas.getbbox())
+        try:
+            ImageDraw.Draw(canvas).text((20, 0), base, font=_font(), fill=colour)
+            box = canvas.getbbox()
+        except (OSError, ValueError, TypeError):
+            box = None
+        if box is None:     # no usable font at all: a solid block still shows the colour
+            ImageDraw.Draw(canvas).rectangle((20, 20, 200, 240), fill=colour)
+            box = canvas.getbbox()
+        _GLYPHS[key] = canvas.crop(box)
     return _GLYPHS[key]
 
 

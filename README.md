@@ -172,6 +172,13 @@ run folder `PARENT/NAME` (default name `lverage.YYYYMMDD_HHMM`; letters, digits,
 NEW_NAME` renames a finished run; only the user who submitted it can. An existing
 `lverage_report.html` is rewritten so its title shows the new name.
 
+`--gene-nicknames FILE` gives genes short display names. FILE is a CSV or TSV with
+one `gene,nickname` pair per line (a header row is optional). Every gene must be one
+of the input genes; nicknames are at most 60 characters and unique ignoring case. The
+file is checked before any work starts, copied into the run folder as
+`gene_nicknames.csv`, and the viewer and HTML report then show a Nickname column next
+to Gene (the real gene name is still used for filtering and ticking).
+
 ## HTML report
 
 Each finished run folder gets `lverage_report.html`: one self-contained page you can
@@ -199,7 +206,8 @@ The report needs only the base install (no `[gui]` extra). It has:
   stack their logos on one position scale under **Motif Comparison** (with a folded
   "Motif Matrices" section that saves the chosen matrix in the same formats), or "Ticked CSV" / "Ticked
   Excel" to save only those rows (the Excel file again with logo pictures).
-- A light/dark switch that is remembered between visits.
+- Light and dark colours follow your system or browser setting (change it per browser
+  from the top-right menu, then Settings, then Theme).
 
 The report's logos, including those in its Excel files, use the colour-blind-safe
 colours. The report is a snapshot: re-run `lverage-report` after the folder's results change.
@@ -212,7 +220,7 @@ the CSVs. It runs in your web browser, served by Streamlit from your own machine
 ### Starting the viewer
 
 1. Install it once, from the repository root, into the Python environment you use
-   for Lverage (this adds Streamlit 1.51 or newer and XlsxWriter):
+   for Lverage (this adds Streamlit 1.55 or newer and XlsxWriter):
 
    ```bash
    pip install -e '.[gui]'
@@ -275,8 +283,8 @@ session in the GUI: other open tabs, and a `lverage-gui` restarted with the old
 path, still point at the old folder, so use the new path or open the parent
 folder.
 
-The GUI follows your system or browser light/dark setting, and the switch on the
-circos plot changes the whole app. Sequence logos use colour-blind-safe colours by
+The GUI follows your system or browser light/dark setting. To change it for this
+browser only, open the top-right menu, then Settings, then Theme. Sequence logos use colour-blind-safe colours by
 default; "Color Preference" in the top bar switches to the classic A/C/G/T colours.
 It also respects the high-contrast, forced-colours and reduced-motion settings of
 your system.
