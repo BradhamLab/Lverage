@@ -220,7 +220,7 @@ the CSVs. It runs in your web browser, served by Streamlit from your own machine
 ### Starting the viewer
 
 1. Install it once, from the repository root, into the Python environment you use
-   for Lverage (this adds Streamlit 1.51 or newer and XlsxWriter):
+   for Lverage (this adds Streamlit 1.55 or newer and XlsxWriter):
 
    ```bash
    pip install -e '.[gui]'
