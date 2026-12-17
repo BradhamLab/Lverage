@@ -119,8 +119,8 @@ REPORT_JS = r"""
   var ticked = [], compared = [], hiddenCmp = {};          // row indices, in the order ticked
   var COL_PX = 34;
   var $ = function (id) { return document.getElementById(id); };
-  var esc = function (t) { return String(t).replace(/[&<>"]/g, function (c) {
-    return {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]; }); };
+  var esc = function (t) { return String(t).replace(/[&<>"']/g, function (c) {
+    return {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]; }); };
 
   function cell(i, name) { var k = col[name]; return k === undefined ? "" : (R.rows[i][k] || ""); }
   // The gene as shown to the reader: its nickname when it has one. Matching and file names use the real id.
@@ -539,7 +539,7 @@ def _script_json(value):
     """Return JSON that is safe inside a ``<script>`` element."""
     text = value if isinstance(value, str) else json.dumps(value, separators=(",", ":"),
                                                           allow_nan=False)
-    return text.replace("</", "<\\/").replace("<!--", "<\\!--")
+    return text.replace("</", "<\\/").replace("<!--", "<\\u0021--")
 
 
 def _row_data(bundle):

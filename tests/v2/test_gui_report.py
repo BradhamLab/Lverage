@@ -161,6 +161,17 @@ class ReportTests(unittest.TestCase):
     def test_script_text_cannot_close_the_script_element(self):
         self.assertEqual(report._script_json({"a": "</script><b>"}), '{"a":"<\\/script><b>"}')
 
+    def test_script_json_with_comment_opener_stays_valid_json(self):
+        value = {"desc": "a <!-- b </c>"}
+        text = report._script_json(value)
+        self.assertNotIn("<!--", text)
+        self.assertEqual(json.loads(text), value)
+
+    def test_report_escape_covers_single_quotes(self):
+        # Cell text goes into single-quoted title='...' attributes.
+        self.assertIn('"\'": "&#39;"', report.REPORT_JS)
+        self.assertIn("/[&<>\"']/g", report.REPORT_JS)
+
     def test_command_writes_file_and_reports_missing_full_results(self):
         with tempfile.TemporaryDirectory() as tmp:
             run = Path(tmp) / "run"
