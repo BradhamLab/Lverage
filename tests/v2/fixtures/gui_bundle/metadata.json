@@ -1,8 +1,11 @@
 {
   "schema_version": 3,
   "completion": "completed",
-  "summary": {"genes_total": 2, "genes_completed": 2, "genes_failed": 0, "genes_partial": 0, "genes_intentionally_stopped": 0},
-  "references": {"blast_databases": {"mode": "per-species"}},
+  "summary": {"genes_total": 3, "genes_completed": 3, "genes_failed": 0, "genes_partial": 0, "genes_intentionally_stopped": 0},
+  "references": {"blast_databases": {"mode": "per-species"}, "input_files": [
+    {"gene": "GENE1", "path": "/inputs/GENE1.fasta", "sha256": "0000000000000000000000000000000000000000000000000000000000000000"},
+    {"gene": "GENE2", "path": "/inputs/GENE2.fasta", "sha256": "0000000000000000000000000000000000000000000000000000000000000000"},
+    {"gene": "GENE3", "path": "/inputs/GENE3.fasta", "sha256": "0000000000000000000000000000000000000000000000000000000000000000"}]},
   "settings": {"identity_threshold_ratio": 0.5, "jaspar_hits": 5, "jaspar_inference_blast_evalue_threshold": 0.0001, "blast_evalue": 0.001, "blast_top_n": 10, "blast_top_n_scope": "per-species", "stop_after": null},
   "started_at": "2026-11-01T10:00:00Z",
   "finished_at": "2026-11-01T11:00:00Z",

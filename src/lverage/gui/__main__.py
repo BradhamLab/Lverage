@@ -1,6 +1,6 @@
 """Launcher: ``lverage-gui <output-dir>``.
 
-The folder is an Lverage output folder, or a parent folder of ``lverage.*`` run folders.
+The folder is an Lverage output folder, or a parent folder of run folders.
 """
 
 import argparse
@@ -8,6 +8,8 @@ import importlib.util
 from pathlib import Path
 import subprocess
 import sys
+
+from lverage.gui.theme import theme_flags
 
 
 def main(argv=None):
@@ -30,11 +32,12 @@ def main(argv=None):
     """
     parser = argparse.ArgumentParser(
         prog="lverage-gui", description="Browse an Lverage output folder, or a parent folder of "
-                    "lverage.* run folders.")
+                    "run folders (any subfolder holding results.csv, errors.csv or "
+                    "metadata.json).")
     parser.add_argument(
         "output_dir",
-        help="an Lverage output folder, or a parent folder holding "
-             "lverage.YYYYMMDD_HHMM run folders (the newest is shown first)")
+        help="an Lverage output folder, or a parent folder holding run folders "
+             "with any names (the newest is shown first)")
     parser.add_argument("--port", type=int, default=None)
     parser.add_argument(
         "--host", default="localhost",
@@ -52,6 +55,7 @@ def main(argv=None):
     completed = subprocess.run([sys.executable, "-m", "streamlit", "run", str(app_path),
                                 "--server.address", args.host,
                                 "--browser.gatherUsageStats", "false",
+                                *theme_flags(),
                                 *port_args, "--", args.output_dir])
     return completed.returncode
 

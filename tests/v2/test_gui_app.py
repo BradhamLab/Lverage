@@ -13,21 +13,34 @@ FIXTURE = Path(__file__).parent / "fixtures" / "gui_bundle"
 APP = Path(__file__).parents[2] / "src" / "lverage" / "gui" / "app.py"
 HAS_STREAMLIT = importlib.util.find_spec("streamlit") is not None
 INJECTION = "![x](https://example.invalid/t.gif)"
+FULL = "Full (results_full.csv)"
+COMPACT = "Compact (results.csv)"
 
 
-def make_bundle(root, edit):
-    """Copy the fixture into ``root`` and let ``edit(rows)`` change its results rows."""
-    target = Path(root) / "bundle"
-    shutil.copytree(FIXTURE, target)
-    with (target / "results.csv").open(newline="", encoding="utf-8") as handle:
+def _rewrite(path, edit):
+    with path.open(newline="", encoding="utf-8") as handle:
         reader = csv.DictReader(handle)
         columns = reader.fieldnames
         rows = list(reader)
     edit(rows)
-    with (target / "results.csv").open("w", newline="", encoding="utf-8") as handle:
+    with path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=columns)
         writer.writeheader()
         writer.writerows(rows)
+
+
+def make_bundle(root, edit=None, edit_full=None):
+    """Copy the fixture into ``root`` and let ``edit``/``edit_full`` change its rows.
+
+    ``edit(rows)`` changes the rows of ``results.csv`` and ``edit_full(rows)`` those of
+    ``results_full.csv``.
+    """
+    target = Path(root) / "bundle"
+    shutil.copytree(FIXTURE, target)
+    if edit is not None:
+        _rewrite(target / "results.csv", edit)
+    if edit_full is not None:
+        _rewrite(target / "results_full.csv", edit_full)
     return target
 
 
@@ -57,17 +70,17 @@ class AppTests(unittest.TestCase):
     def test_smoke(self):
         at = self.run_app()
         self.assertEqual(len(at.exception), 0)
-        self.assertEqual([t.label for t in at.tabs], ["Results", "Errors", "Run info"])
-        self.assertTrue(any("5 of 6 rows" in m.value for m in at.markdown))
+        self.assertEqual([t.label for t in at.tabs],
+                         ["Overview", "Results tables", "Errors", "Run info"])
+        self.assertTrue(any("5 of 5 rows" in m.value for m in at.tabs[1].markdown))
         self.assertTrue(any("Select a row" in i.value for i in at.info))
 
     def test_layout_two_columns_two_panels(self):
         at = self.run_app()
-        results = at.tabs[0]
-        cols = [c for c in results.columns]
-        self.assertEqual(len(cols), 2)
-        self.assertEqual(cols[0].proto.weight, cols[1].proto.weight)
-        self.assertTrue(any("5 of 6 rows" in m.value for m in at.sidebar.markdown))
+        cols = [c for c in at.tabs[1].columns]
+        self.assertEqual(cols[-2].proto.weight, cols[-1].proto.weight)
+        self.assertEqual(self.panel_heights(at), [400, 400])
+        self.assertFalse([m for m in at.sidebar.markdown if "rows" in m.value])
 
     def select(self, at, position, rows=()):
         at.session_state[table_state(at).key] = {
@@ -76,14 +89,32 @@ class AppTests(unittest.TestCase):
         at.run()
 
     def panel_heights(self, at):
-        right = at.tabs[0].columns[1]
-        panels = [c for c in right.children.values() if type(c).__name__ == "Block"]
-        return [p.proto.height_config.pixel_height for p in panels]
+        for column in at.tabs[1].columns:
+            panels = [c for c in column.children.values()
+                      if type(c).__name__ == "Block" and c.proto.height_config.pixel_height]
+            if panels:
+                return [p.proto.height_config.pixel_height for p in panels]
+        return []
 
     def tempdir(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         return tmp.name
+
+    def use_full(self, at, motif_only=None):
+        at.tabs[1].radio[0].set_value(FULL).run()
+        if motif_only is not None:
+            at.tabs[1].checkbox[0].set_value(motif_only).run()
+
+    def tab_text(self, at, index=1):
+        """Markdown, caption, info, error and warning text of one tab."""
+        tab = at.tabs[index]
+        elements = (list(tab.markdown) + list(tab.caption) + list(tab.info)
+                    + list(tab.error) + list(tab.warning))
+        return "\n".join(e.value for e in elements)
+
+    def logo_card(self, at, index=1):
+        return [m.value for m in at.tabs[index].markdown if "lv-logo-card" in m.value][0]
 
     def test_cell_selection_shows_motif(self):
         at = self.run_app()
@@ -91,10 +122,11 @@ class AppTests(unittest.TestCase):
         self.assertEqual(len(at.exception), 0)
         self.assertFalse(any("Select a row" in i.value for i in at.info))
         self.assertTrue(any(h.startswith("#### MA0001\\.1 (GENE1)") for h in headings(at)))
-        self.assertTrue(any("<svg" in m.value for m in at.markdown))
+        self.assertIn("<svg", self.logo_card(at))
         self.assertEqual(self.panel_heights(at), [400, 400])
         labels = [b.proto.label for b in at.get("download_button")]
-        self.assertEqual(labels, ["Save motif", "Save matrix (CSV)"])
+        self.assertEqual(labels, ["Download filtered table (CSV)", "Save motif",
+                                  "Save matrix (CSV)"])
 
     def test_table_is_cell_selection_only(self):
         at = self.run_app()
@@ -112,7 +144,7 @@ class AppTests(unittest.TestCase):
         at = self.run_app()
         self.select(at, 0)
         self.assertTrue(any("GENE1" in h for h in headings(at)))
-        at.sidebar.multiselect[0].set_value(["GENE2"]).run()
+        at.tabs[1].multiselect[0].set_value(["GENE2"]).run()
         self.assertEqual(len(at.exception), 0)
         self.assertTrue(any("Select a row" in i.value for i in at.info))
         self.assertEqual(headings(at), [])
@@ -121,7 +153,7 @@ class AppTests(unittest.TestCase):
     def test_panel_heights_in_every_state(self):
         at = self.run_app()
         self.assertEqual(self.panel_heights(at), [400, 400])
-        at.sidebar.checkbox[0].set_value(False).run()
+        self.use_full(at, motif_only=False)
         self.select(at, 3)
         self.assertEqual(self.panel_heights(at), [400, 400])
         self.select(at, 0)
@@ -134,7 +166,7 @@ class AppTests(unittest.TestCase):
         at = self.run_app(bundle)
         self.select(at, 0)
         self.assertEqual(len(at.exception), 0)
-        self.assertEqual(len(at.error), 1)
+        self.assertEqual(len(at.tabs[1].error), 1)
         self.assertEqual(self.panel_heights(at), [400, 400])
 
     def test_markdown_in_csv_is_escaped(self):
@@ -164,11 +196,11 @@ class AppTests(unittest.TestCase):
 
     def test_format_choice_survives_no_motif_row(self):
         at = self.run_app()
+        self.use_full(at, motif_only=False)
         self.select(at, 0)
         box = [b for b in at.selectbox if b.label == "Format"][0]
         box.set_value("TRANSFAC").run()
         self.assertEqual([b for b in at.selectbox if b.label == "Format"][0].value, "TRANSFAC")
-        at.sidebar.checkbox[0].set_value(False).run()
         self.select(at, 3)
         self.assertTrue(any("no motif" in i.value for i in at.info))
         self.select(at, 0)
@@ -180,7 +212,7 @@ class AppTests(unittest.TestCase):
                     + list(at.error) + list(at.warning))
         return "\n".join(e.value for e in elements)
 
-    def inject_rows(self, rows):
+    def inject_full_rows(self, rows):
         for i in (0, 3):  # row 0 has a motif, row 3 has none
             rows[i]["Gene"] = INJECTION
             rows[i]["Ortholog Species"] = INJECTION
@@ -188,21 +220,21 @@ class AppTests(unittest.TestCase):
         rows[0]["JASPAR Tool DBD Identity Ratio"] = INJECTION
 
     def test_injection_is_escaped_in_every_panel(self):
-        bundle = make_bundle(self.tempdir(), self.inject_rows)
+        bundle = make_bundle(self.tempdir(), edit_full=self.inject_full_rows)
         at = self.run_app(bundle)
-        at.sidebar.checkbox[0].set_value(False).run()
+        self.use_full(at, motif_only=False)
         for position in (0, 3):
             with self.subTest(position=position):
                 self.select(at, position)
                 self.assertEqual(len(at.exception), 0)
                 text = self.all_text(at)
                 self.assertNotIn("![", text)
-                self.assertIn("\\!\\[x\\]", text)
+                self.assertIn("\\!\\[x\\]", self.tab_text(at))
 
     def test_injection_in_motif_row_fields_is_escaped_separately(self):
-        bundle = make_bundle(self.tempdir(), self.inject_rows)
+        bundle = make_bundle(self.tempdir(), edit_full=self.inject_full_rows)
         at = self.run_app(bundle)
-        at.sidebar.checkbox[0].set_value(False).run()
+        self.use_full(at, motif_only=False)
         self.select(at, 0)
         small = [m.value for m in at.markdown if "<small>" in m.value][0]
         self.assertNotIn("![", small)
@@ -213,6 +245,25 @@ class AppTests(unittest.TestCase):
         self.assertEqual(len(details), 3)
         for line in details:
             self.assertNotIn("![", line)
+
+    def test_injection_in_overview_is_escaped_and_wrapped(self):
+        def edit(rows):
+            rows[0]["Gene"] = INJECTION
+            rows[0]["Motif Name"] = INJECTION
+        def edit_full(rows):
+            edit(rows)
+            rows[0]["Query Pfam Name"] = INJECTION
+        bundle = make_bundle(self.tempdir(), edit, edit_full)
+        at = self.run_app(bundle)
+        self.assertEqual(len(at.exception), 0)
+        figures = [m.value for m in at.tabs[0].markdown
+                   if m.value.startswith('<div class="lv-fig">')]
+        self.assertEqual(len(figures), 2)
+        for html in figures + [m.value for m in at.tabs[0].markdown if "lv-ledger" in m.value]:
+            self.assertTrue(html.startswith("<div"))
+            self.assertNotIn("![", html)
+            self.assertNotIn("\n\n", html)
+        self.assertNotIn("![", self.tab_text(at, 0))
 
     def test_injection_in_load_warning_is_escaped(self):
         import lverage.gui.bundle as bundle_module
@@ -316,6 +367,282 @@ class AppTests(unittest.TestCase):
         self.assertEqual(headings(at), [])
         self.assertTrue(any("Select a row" in i.value for i in at.info))
 
+    def set_submitter(self, run, name):
+        meta = json.loads((run / "metadata.json").read_text())
+        meta["submitted_by"] = name
+        (run / "metadata.json").write_text(json.dumps(meta))
+
+    def rename_box(self, at):
+        return [t for t in at.sidebar.text_input if t.label == "New name"][0]
+
+    def rename_button(self, at):
+        return [b for b in at.sidebar.button if b.label == "Rename"]
+
+    def test_rename_in_parent_mode(self):
+        parent = self.make_parent()
+        at = self.run_app(parent)
+        self.assertEqual(self.rename_box(at).value, "lverage.20261130_1043")
+        self.rename_box(at).set_value("Hox-final").run()
+        self.rename_button(at)[0].click().run()
+        self.assertEqual(len(at.exception), 0)
+        self.assertTrue((parent / "Hox-final").is_dir())
+        self.assertFalse((parent / "lverage.20261130_1043").exists())
+        box = [b for b in at.sidebar.selectbox if b.label == "Run"][0]
+        self.assertIn("Hox-final", list(box.options))
+        self.assertEqual(box.value, "Hox-final")
+        self.assertIn("Hox\\-final", at.title[0].value)
+        self.assertIn("NEWGENE", set(table_state(at).value["Gene"]))
+        meta = json.loads((parent / "Hox-final" / "metadata.json").read_text())
+        self.assertEqual(meta["run_name"], "Hox-final")
+
+    def test_rename_in_single_run_mode_keeps_page_working(self):
+        tmp = self.tempdir()
+        run = Path(tmp) / "single"
+        shutil.copytree(FIXTURE, run)
+        at = self.run_app(run)
+        self.rename_box(at).set_value("renamed.run").run()
+        self.rename_button(at)[0].click().run()
+        self.assertEqual(len(at.exception), 0)
+        self.assertEqual(len(at.error), 0)
+        self.assertTrue((Path(tmp) / "renamed.run").is_dir())
+        self.assertFalse(run.exists())
+        self.assertIn("renamed\\.run", at.title[0].value)
+        self.assertEqual([t.label for t in at.tabs],
+                         ["Overview", "Results tables", "Errors", "Run info"])
+        self.assertTrue(any("5 of 5 rows" in m.value for m in at.tabs[1].markdown))
+
+    def test_invalid_rename_shows_error_and_changes_nothing(self):
+        parent = self.make_parent()
+        at = self.run_app(parent)
+        before = sorted(p.name for p in parent.iterdir())
+        self.rename_box(at).set_value("bad/name").run()
+        self.rename_button(at)[0].click().run()
+        self.assertEqual(len(at.exception), 0)
+        self.assertEqual(len(at.error), 1)
+        self.assertIn("invalid run name", at.error[0].value)
+        self.assertEqual(sorted(p.name for p in parent.iterdir()), before)
+        self.rename_box(at).set_value("lverage.20261129_0900").run()
+        self.rename_button(at)[0].click().run()
+        self.assertEqual(len(at.error), 1)
+        self.assertIn("already exists", at.error[0].value)
+        self.assertEqual(sorted(p.name for p in parent.iterdir()), before)
+
+    def test_other_submitter_cannot_rename(self):
+        tmp = self.tempdir()
+        run = Path(tmp) / "theirs"
+        shutil.copytree(FIXTURE, run)
+        self.set_submitter(run, "someone-else-entirely")
+        at = self.run_app(run)
+        self.assertEqual(len(at.exception), 0)
+        self.assertEqual(self.rename_button(at), [])
+        self.assertEqual([e.label for e in at.sidebar.expander], [])
+        captions = [c.value for c in at.sidebar.caption]
+        self.assertTrue(any("Submitted by someone\\-else\\-entirely; only they can rename "
+                            "this run" in c for c in captions))
+
+    def test_in_progress_run_shows_caption_not_expander(self):
+        tmp = self.tempdir()
+        run = Path(tmp) / "busy"
+        shutil.copytree(FIXTURE, run)
+        meta = json.loads((run / "metadata.json").read_text())
+        meta["completion"] = "in-progress"
+        (run / "metadata.json").write_text(json.dumps(meta))
+        at = self.run_app(run)
+        self.assertEqual(len(at.exception), 0)
+        self.assertEqual(self.rename_button(at), [])
+        self.assertEqual([e.label for e in at.sidebar.expander], [])
+        self.assertTrue(any("still in progress; rename it after it finishes" in c.value
+                            for c in at.sidebar.caption))
+
+    def test_missing_single_run_error_mentions_rename(self):
+        at = self.run_app(Path(self.tempdir()) / "nope")
+        self.assertTrue(any("If this run was renamed, open its new folder or the parent folder"
+                            in e.value for e in at.error))
+
+    def test_footer_in_every_state(self):
+        def footer_text(at):
+            return "\n".join(m.value for m in at.markdown if m.value.startswith('<div class="lv-footer"'))
+        states = {"normal": self.run_app()}
+        states["missing folder"] = self.run_app(Path(self.tempdir()) / "nope")
+        states["no folder"] = self.run_app_without_folder()
+        for label, at in states.items():
+            with self.subTest(state=label):
+                self.assertEqual(len(at.exception), 0)
+                text = footer_text(at)
+                self.assertIn("Lverage, developed by the Bradham Lab, Boston University.", text)
+                self.assertIn("Cynthia A. Bradham (Principal Investigator)", text)
+                self.assertIn("Anthony B. Garza, Stephanie P. Hao, Yeting Li, Thomas Shin "
+                              "(Software Developers)", text)
+                self.assertIn('href="https://github.com/BradhamLab/Lverage"', text)
+                self.assertIn('rel="noopener noreferrer"', text)
+                self.assertIn('target="_blank"', text)
+                self.assertNotIn("@", text)
+
+    def run_app_without_folder(self):
+        from streamlit.testing.v1 import AppTest
+        env = {k: v for k, v in os.environ.items() if k != "LVERAGE_GUI_OUTPUT_DIR"}
+        patcher = patch.dict(os.environ, env, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        argv_patcher = patch.object(sys, "argv", ["app.py"])
+        argv_patcher.start()
+        self.addCleanup(argv_patcher.stop)
+        at = AppTest.from_file(str(APP), default_timeout=30)
+        at.run()
+        return at
+
+    def test_logo_colour_choice(self):
+        from lverage.gui.theme import CLASSIC, COLOURBLIND_SAFE
+        at = self.run_app()
+        box = [b for b in at.sidebar.selectbox if b.label == "Logo colours"][0]
+        self.assertEqual(list(box.options), ["Colour-blind safe", "Classic"])
+        self.assertEqual(box.value, "Colour-blind safe")
+        self.select(at, 0)
+        for index in (0, 1):  # the overview inspector and the results panel
+            svg = self.logo_card(at, index)
+            self.assertIn(COLOURBLIND_SAFE["A"], svg)
+            self.assertNotIn(CLASSIC["A"], svg)
+        [b for b in at.sidebar.selectbox if b.label == "Logo colours"][0].set_value("Classic").run()
+        for index in (0, 1):
+            svg = self.logo_card(at, index)
+            self.assertIn(CLASSIC["A"], svg)
+            self.assertNotIn(COLOURBLIND_SAFE["A"], svg)
+
+    def test_overview_is_first_and_renders(self):
+        at = self.run_app()
+        self.assertEqual(len(at.exception), 0)
+        self.assertEqual(at.tabs[0].label, "Overview")
+        markdown = [m.value for m in at.tabs[0].markdown]
+        self.assertTrue(any("Fig. 1" in m for m in markdown))
+        self.assertTrue(any("Fig. 2" in m for m in markdown))
+        self.assertTrue(any("Fig. 3" in m for m in markdown))
+        wheel = [m for m in markdown if "Motifs per gene" in m and "<svg" in m][0]
+        self.assertIn("motif rows", wheel)
+        self.assertIn(">5</text>", wheel)
+        self.assertTrue(any("<table>" in m and "no motif" in m for m in markdown))
+        self.assertTrue(any("<svg" in m and "Flow of motif rows" in m for m in markdown))
+        captions = " ".join(c.value for c in at.tabs[0].caption)
+        self.assertIn("Band width = distinct BLAST hits; a hit can feed more than one band.",
+                      captions)
+
+    def test_overview_without_full_file_uses_row_fallback(self):
+        bundle = make_bundle(self.tempdir())
+        (bundle / "results_full.csv").unlink()
+        at = self.run_app(bundle)
+        self.assertEqual(len(at.exception), 0)
+        captions = " ".join(c.value for c in at.tabs[0].caption)
+        self.assertIn("Band width = result rows (BLAST hit IDs unavailable for this run).",
+                      captions)
+        self.assertTrue(any("per-stage counts are unavailable" in m.value
+                            for m in at.tabs[0].markdown))
+
+    def test_inspector_changes_gene(self):
+        at = self.run_app()
+        box = [b for b in at.tabs[0].selectbox if b.label == "Gene"][0]
+        self.assertEqual(list(box.options), ["GENE1", "GENE2", "GENE3"])
+        self.assertEqual(box.value, "GENE1")
+        shown = [m.value for m in at.tabs[0].markdown if "lv-inspect" in m.value][0]
+        self.assertIn("GENE1", shown)
+        self.assertIn(">3</span> rows in results", shown)
+        box.set_value("GENE3").run()
+        self.assertEqual(len(at.exception), 0)
+        shown = [m.value for m in at.tabs[0].markdown if "lv-inspect" in m.value][0]
+        self.assertIn("GENE3", shown)
+        self.assertIn("No motif for this gene", shown)
+        self.assertEqual([m for m in at.tabs[0].markdown if "lv-logo-card" in m.value], [])
+        box = [b for b in at.tabs[0].selectbox if b.label == "Gene"][0]
+        box.set_value("GENE2").run()
+        shown = [m.value for m in at.tabs[0].markdown if "lv-inspect" in m.value][0]
+        self.assertIn("Homeobox, PAX", shown)
+
+    def test_file_toggle_offers_both_files(self):
+        at = self.run_app()
+        radio = at.tabs[1].radio[0]
+        self.assertEqual(list(radio.options), [COMPACT, FULL])
+        self.assertEqual(radio.value, COMPACT)
+
+    def test_file_toggle_absent_without_full_file(self):
+        bundle = make_bundle(self.tempdir())
+        (bundle / "results_full.csv").unlink()
+        at = self.run_app(bundle)
+        self.assertEqual(len(at.exception), 0)
+        self.assertEqual(len(at.tabs[1].radio), 0)
+        self.assertTrue(any("Showing Compact (results.csv) only" in c.value
+                            for c in at.tabs[1].caption))
+        self.assertTrue(any("5 of 5 rows" in m.value for m in at.tabs[1].markdown))
+
+    def count_text(self, at):
+        return [m.value for m in at.tabs[1].markdown if "lv-num" in m.value][0]
+
+    def test_full_file_row_counts_and_motif_filter(self):
+        at = self.run_app()
+        self.use_full(at)
+        self.assertIn("5 of 9 rows", self.count_text(at))
+        at.tabs[1].checkbox[0].set_value(False).run()
+        self.assertIn("9 of 9 rows", self.count_text(at))
+        at.tabs[1].multiselect[0].set_value(["GENE3"]).run()
+        self.assertIn("2 of 9 rows", self.count_text(at))
+        self.assertEqual(len(at.exception), 0)
+
+    def test_full_file_range_filters(self):
+        at = self.run_app()
+        self.use_full(at, motif_only=False)
+        names = [s.label for s in at.tabs[1].slider]
+        self.assertEqual(names, ["Global Alignment Identity Percent", "BLAST Identity Percent",
+                                 "JASPAR Tool DBD Identity Ratio"])
+        slider = [s for s in at.tabs[1].slider if s.label.startswith("Global")][0]
+        self.assertEqual(slider.value, (40.0, 91.0))
+        slider.set_value((65.0, 91.0)).run()
+        self.assertIn("5 of 9 rows", self.count_text(at))  # blank values are excluded
+        slider = [s for s in at.tabs[1].slider if s.label.startswith("Global")][0]
+        slider.set_value((40.0, 91.0)).run()
+        self.assertIn("9 of 9 rows", self.count_text(at))  # full extent keeps blank values
+        box = at.tabs[1].number_input[0]
+        self.assertEqual(box.label, "Max BLAST E-value")
+        box.set_value(1e-9).run()
+        self.assertEqual(len(at.exception), 0)
+        self.assertIn("6 of 9 rows", self.count_text(at))
+
+    def test_compact_file_has_no_range_filters(self):
+        at = self.run_app()
+        self.assertEqual(len(at.tabs[1].slider), 0)
+        self.assertEqual(len(at.tabs[1].number_input), 0)
+
+    def test_download_button_for_filtered_table(self):
+        at = self.run_app()
+        labels = [b.proto.label for b in at.tabs[1].get("download_button")]
+        self.assertEqual(labels, ["Download filtered table (CSV)"])
+
+    def test_full_file_row_without_motif_shows_message(self):
+        at = self.run_app()
+        self.use_full(at, motif_only=False)
+        self.select(at, 3)
+        self.assertEqual(len(at.exception), 0)
+        self.assertTrue(any("no motif" in i.value for i in at.tabs[1].info))
+        self.assertEqual(self.panel_heights(at), [400, 400])
+
+    def test_switching_file_clears_selection(self):
+        at = self.run_app()
+        self.select(at, 0)
+        self.assertTrue(any("GENE1" in h for h in headings(at)))
+        self.use_full(at)
+        self.assertEqual(headings(at), [])
+        self.assertTrue(any("Select a row" in i.value for i in at.tabs[1].info))
+
+    def test_theme_type_falls_back_to_light(self):
+        at = self.run_app()
+        wheel = [m.value for m in at.tabs[0].markdown
+                 if "Motifs per gene" in m.value and "<svg" in m.value][0]
+        from lverage.gui.theme import chart_palette
+        self.assertIn(chart_palette("light")["bg"], wheel)
+
+    def test_style_block_honours_accessibility_preferences(self):
+        at = self.run_app()
+        css = "\n".join(m.value for m in at.markdown if m.value.startswith("<style>"))
+        for rule in ("prefers-contrast: more", "forced-colors: active",
+                     "prefers-reduced-motion: reduce"):
+            self.assertIn(rule, css)
+
     def test_table_key_depends_on_folder(self):
         # app.py runs main() on import, so execute just the table_key function.
         import hashlib
@@ -361,6 +688,22 @@ class LauncherTests(unittest.TestCase):
         self.assertIn("8600", cmd)
         self.assertEqual(cmd[cmd.index("--server.address") + 1], "localhost")
         self.assertEqual(cmd[cmd.index("--browser.gatherUsageStats") + 1], "false")
+
+    def test_theme_flags_are_passed(self):
+        from lverage.gui.__main__ import main
+        from lverage.gui.theme import theme_flags
+        with patch("importlib.util.find_spec", return_value=object()), \
+                patch("lverage.gui.__main__.subprocess.run") as run:
+            run.return_value.returncode = 0
+            main([str(FIXTURE), "--port", "8600"])
+        cmd = run.call_args[0][0]
+        flags = theme_flags()
+        start = cmd.index(flags[0])
+        self.assertEqual(cmd[start:start + len(flags)], flags)
+        self.assertLess(start + len(flags), cmd.index("--"))
+        self.assertEqual(cmd[cmd.index("--theme.light.primaryColor") + 1], "#2A6470")
+        self.assertEqual(cmd[cmd.index("--theme.dark.primaryColor") + 1], "#A0C4C0")
+        self.assertEqual(cmd[cmd.index("--server.port") + 1], "8600")
 
     def test_custom_host(self):
         from lverage.gui.__main__ import main

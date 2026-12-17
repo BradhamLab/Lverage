@@ -1,0 +1,223 @@
+"""Theme, colour schemes, logo loading and footer markup for the viewer.
+
+This module does not import streamlit, so it can be tested without the gui extra.
+"""
+
+from importlib import resources
+
+from .logo import COLOURS
+
+REPOSITORY_URL = "https://github.com/BradhamLab/Lverage"
+
+# Colours sampled from the Lverage logo.
+PALETTE = {
+    "teal": "#2A6470",
+    "warm gray": "#A9A99A",
+    "seafoam": "#A0C4C0",
+    "slate": "#5F7890",
+    "plum": "#2D1442",
+}
+
+LIGHT_THEME = {
+    "primaryColor": PALETTE["teal"],
+    "backgroundColor": "#FFFFFF",
+    "secondaryBackgroundColor": "#EEF5F4",
+    "textColor": "#1F2A2E",
+}
+DARK_THEME = {
+    "primaryColor": PALETTE["seafoam"],
+    "backgroundColor": "#0F1E22",
+    "secondaryBackgroundColor": "#173036",
+    "textColor": "#E6EEEC",
+}
+
+# Sequence-logo base colours. Okabe-Ito is safe for the common kinds of colour blindness.
+COLOURBLIND_SAFE = {"A": "#009E73", "C": "#0072B2", "G": "#E69F00", "T": "#D55E00"}
+CLASSIC = dict(COLOURS)
+LOGO_SCHEMES = {"Colour-blind safe": COLOURBLIND_SAFE, "Classic": CLASSIC}
+DEFAULT_LOGO_SCHEME = "Colour-blind safe"
+
+# Chart colours, derived from PALETTE plus neutrals tinted toward it. The dark variants
+# are lightened so that every species colour reaches 3:1 against the dark background.
+CHART_PALETTES = {
+    "light": {
+        "bg": LIGHT_THEME["backgroundColor"], "text": LIGHT_THEME["textColor"],
+        "muted": "#5A6A6D", "grid": "#C9D6D4", "accent": PALETTE["teal"],
+        "species": {"fly": PALETTE["teal"], "frog": PALETTE["plum"],
+                    "mouse": PALETTE["slate"], "human": "#7C7C6C"},
+    },
+    "dark": {
+        "bg": DARK_THEME["backgroundColor"], "text": DARK_THEME["textColor"],
+        "muted": "#9BB0B0", "grid": "#35545A", "accent": PALETTE["seafoam"],
+        "species": {"fly": "#5BA7B8", "frog": "#B08ACB",
+                    "mouse": "#8FA9C8", "human": "#CFCFBE"},
+    },
+}
+
+
+def chart_palette(theme_type):
+    """Return the chart colours for a light or dark theme.
+
+    Parameters
+    ----------
+    theme_type : str or None
+        ``"light"`` or ``"dark"``; anything else is treated as light.
+
+    Returns
+    -------
+    dict
+        A copy with ``bg``, ``text``, ``muted``, ``grid`` and ``accent`` colours
+        and ``species``, a mapping of ``fly``, ``frog``, ``mouse`` and ``human``
+        to colours. Species colours have at least 3:1 contrast against ``bg``.
+    """
+    base = CHART_PALETTES["dark" if theme_type == "dark" else "light"]
+    return {**base, "species": dict(base["species"])}
+
+
+LOGO_ASSET = "assets/lverage_logo.jpg"
+
+CREDIT_LINE = "Lverage, developed by the Bradham Lab, Boston University."
+PI_CREDIT = "Cynthia A. Bradham (Principal Investigator)"
+DEVELOPER_CREDIT = ("Anthony B. Garza, Stephanie P. Hao, Yeting Li, Thomas Shin "
+                    "(Software Developers)")
+
+
+def _channel(value):
+    value /= 255
+    return value / 12.92 if value <= 0.03928 else ((value + 0.055) / 1.055) ** 2.4
+
+
+def relative_luminance(colour):
+    """Return the WCAG relative luminance of a ``#RRGGBB`` colour.
+
+    Parameters
+    ----------
+    colour : str
+        Colour as ``#RRGGBB``.
+
+    Returns
+    -------
+    float
+        Luminance from 0 (black) to 1 (white).
+    """
+    red, green, blue = (int(colour[i:i + 2], 16) for i in (1, 3, 5))
+    return 0.2126 * _channel(red) + 0.7152 * _channel(green) + 0.0722 * _channel(blue)
+
+
+def contrast_ratio(first, second):
+    """Return the WCAG contrast ratio between two ``#RRGGBB`` colours.
+
+    Parameters
+    ----------
+    first, second : str
+        Colours as ``#RRGGBB``.
+
+    Returns
+    -------
+    float
+        Ratio from 1 to 21; 4.5 is the WCAG AA minimum for body text.
+    """
+    high, low = sorted((relative_luminance(first), relative_luminance(second)), reverse=True)
+    return (high + 0.05) / (low + 0.05)
+
+
+def theme_flags():
+    """Return the ``streamlit run`` flags that set the light and dark themes.
+
+    Returns
+    -------
+    list of str
+        ``--theme.light.*`` and ``--theme.dark.*`` options with their values.
+        With both defined, Streamlit follows the viewer's system preference.
+    """
+    flags = []
+    for mode, values in (("light", LIGHT_THEME), ("dark", DARK_THEME)):
+        for name, value in values.items():
+            flags += [f"--theme.{mode}.{name}", value]
+    return flags
+
+
+def load_logo_bytes():
+    """Return the Lverage logo image bytes, or ``None`` if it is not available.
+
+    Returns
+    -------
+    bytes or None
+        The packaged JPEG, or ``None`` if it cannot be read.
+    """
+    try:
+        return resources.files("lverage.gui").joinpath(LOGO_ASSET).read_bytes()
+    except (OSError, ModuleNotFoundError, ValueError):
+        return None
+
+
+STYLE_CSS = """
+.lv-footer { margin-top: 2rem; padding-top: 0.75rem; font-size: 0.8rem; line-height: 1.5;
+  border-top: 1px solid color-mix(in srgb, currentColor 25%, transparent); }
+.lv-footer p { margin: 0 0 0.25rem 0; opacity: 0.8; }
+.lv-logo-card { background: #FFFFFF; color: #333333; border-radius: 10px; padding: 8px 10px;
+  border: 1px solid #D5DDDC; forced-color-adjust: none; }
+.st-key-lv-sidebar-logo img { background: #FFFFFF; border-radius: 10px; padding: 8px 10px;
+  box-sizing: border-box; forced-color-adjust: none; }
+@media (prefers-contrast: more) {
+  .lv-footer { border-top: 2px solid currentColor; }
+  .lv-footer p { opacity: 1; }
+  .lv-logo-card { border: 2px solid #000000; }
+}
+@media (forced-colors: active) {
+  .lv-footer, .lv-footer p, .lv-footer a { color: CanvasText; background: transparent;
+    opacity: 1; border-color: CanvasText; }
+  .lv-footer a { color: LinkText; }
+}
+.lv-fig-title { margin: 0.25rem 0 0.15rem 0; font-weight: 600; letter-spacing: 0.01em; }
+.lv-fig-title .lv-fig-no { opacity: 0.7; font-weight: 500; margin-right: 0.6em; }
+.lv-fig svg { display: block; width: 100%; height: auto; }
+.lv-num { font-variant-numeric: tabular-nums; }
+.lv-ledger { overflow-x: auto; }
+.lv-ledger table { border-collapse: collapse; width: 100%; font-size: 0.85rem; }
+.lv-ledger th, .lv-ledger td { padding: 0.2rem 0.5rem; text-align: left; vertical-align: middle;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 18%, transparent); }
+.lv-ledger th { font-weight: 600; border-bottom: 1px solid currentColor; }
+.lv-ledger .lv-n { text-align: right; font-variant-numeric: tabular-nums; }
+.lv-ledger tr.lv-zero td { opacity: 0.7; }
+.lv-ledger svg { display: block; }
+.lv-ledger .lv-flag { font-style: italic; }
+.lv-note { margin: 0.4rem 0 0 0; font-size: 0.8rem; opacity: 0.8; }
+.lv-inspect { margin: 0.25rem 0; font-size: 0.9rem; }
+@media (forced-colors: active) {
+  .lv-fig svg, .lv-ledger svg { forced-color-adjust: none; }
+}
+/* Intentionally global: this also disables Streamlit's own animations. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important;
+    scroll-behavior: auto !important; }
+}
+"""
+
+
+def style_block():
+    """Return the ``<style>`` element for the footer, logo card and accessibility rules.
+
+    Returns
+    -------
+    str
+        HTML for one ``<style>`` element.
+    """
+    return f"<style>{STYLE_CSS}</style>"
+
+
+def footer_html():
+    """Return the footer markup with the credits and the repository link.
+
+    Returns
+    -------
+    str
+        HTML for the footer element.
+    """
+    return (
+        '<div class="lv-footer" role="contentinfo">'
+        f"<p>{CREDIT_LINE}</p>"
+        f"<p>{PI_CREDIT}<br>{DEVELOPER_CREDIT}</p>"
+        f'<p><a href="{REPOSITORY_URL}" target="_blank" rel="noopener noreferrer">'
+        "Source code on GitHub</a></p></div>"
+    )

@@ -38,6 +38,14 @@ class LogoTests(unittest.TestCase):
             self.assertIn(colour, svg)
         ET.fromstring(svg)
 
+    def test_partial_colour_mapping_falls_back_per_base(self):
+        pfm = Pfm({"A": [4], "C": [3], "G": [2], "T": [1]})
+        svg = logo_svg(pfm, colors={"A": "#123456"})
+        self.assertIn("#123456", svg)
+        for base in "CGT":
+            self.assertIn(COLOURS[base], svg)
+        self.assertNotIn(COLOURS["A"], svg)
+
 
 if __name__ == "__main__":
     unittest.main()
